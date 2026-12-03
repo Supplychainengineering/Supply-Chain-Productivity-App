@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<title>Supply Chain Productivity App</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<style>
+  :root{
+    --bg: #0B1E2D;
+    --surface: #11283A;
+    --surface-raised: #16324A;
+    --line: #24425C;
+    --text: #EAF2F5;
+    --text-dim: #8FA9BA;
+    --casecart: #E8B33D;
+    --instruments: #4FA3D1;
+    --calldown: #7FBF7F;
+    --expiry: #D9704F;
+    --replenish: #A084D8;
+    --putaway: #45C2B1;
+    --recalls: #D6455B;
+    --cyclecount: #6C8CBF;
+    --conversion: #D69A45;
+    --returns: #C97FB0;
+    --good: #6FCF97;
+  }
+  *{box-sizing:border-box; -webkit-tap-highlight-color: transparent;}
+  html,body{margin:0; padding:0; background:var(--bg); color:var(--text); font-family:'Inter',system-ui,sans-serif; height:100%;}
+  #root{max-width:480px; margin:0 auto; min-height:100vh; display:flex; flex-direction:column; position:relative;}
+
+  .topbar{display:flex; align-items:center; justify-content:space-between; padding:18px 20px 14px; border-bottom:1px solid var(--line);}
+  .brand{font-family:'Space Grotesk'; font-weight:700; font-size:15px; letter-spacing:0.2px; display:flex; align-items:center; gap:8px; white-space:nowrap;}
+  .id-wrap .brand{font-size:19px;}
+  .brand-mark{width:10px; height:10px; border-radius:2px; background:var(--casecart); box-shadow:3px 0 0 var(--instruments), 6px 0 0 var(--calldown);}
+  .badge-pill{font-family:'IBM Plex Mono'; font-size:11px; color:var(--text-dim); background:var(--surface); border:1px solid var(--line); padding:5px 10px; border-radius:20px; display:flex; align-items:center; gap:6px; cursor:pointer;}
+
+  .screen{flex:1; padding:20px; animation:fade .25s ease;}
+  @keyframes fade{from{opacity:0; transform:translateY(4px);} to{opacity:1; transform:none;}}
+
+  /* --- ID entry --- */
+  .id-wrap{display:flex; flex-direction:column; justify-content:center; flex:1; padding:20px;}
+  .id-wrap h1{font-family:'Space Grotesk'; font-size:26px; margin:0 0 6px;}
+  .id-wrap p{color:var(--text-dim); font-size:14px; margin:0 0 24px; line-height:1.5;}
+  input[type=text]{width:100%; background:var(--surface); border:1px solid var(--line); color:var(--text); font-family:'Inter'; font-size:16px; padding:14px 16px; border-radius:10px; outline:none;}
+  input[type=text]:focus{border-color:var(--instruments);}
+  .primary-btn{margin-top:16px; width:100%; background:var(--text); color:var(--bg); border:none; padding:14px; border-radius:10px; font-family:'Space Grotesk'; font-weight:600; font-size:15px; cursor:pointer;}
+  .primary-btn:disabled{opacity:0.35; cursor:not-allowed;}
+  .primary-btn:active:not(:disabled){transform:scale(0.98);}
+
+  /* --- Activity grid --- */
+  .greeting{font-size:13px; color:var(--text-dim); margin-bottom:2px;}
+  .greeting b{color:var(--text);}
+  .section-title{font-family:'Space Grotesk'; font-size:20px; font-weight:700; margin:4px 0 16px;}
+  .activity-grid{display:grid; grid-template-columns:1fr 1fr; gap:12px;}
+  .activity-card{background:var(--surface); border:1px solid var(--line); border-radius:14px; padding:16px 14px; cursor:pointer; transition:transform .12s, border-color .12s; position:relative; overflow:hidden;}
+  .activity-card:active{transform:scale(0.97);}
+  .activity-card .stripe{position:absolute; top:0; left:0; right:0; height:4px;}
+  .activity-card .icon{font-size:22px; margin-bottom:10px; display:block;}
+  .activity-card .name{font-family:'Space Grotesk'; font-weight:600; font-size:14.5px; line-height:1.25; margin-bottom:4px;}
+  .activity-card .desc{font-size:11.5px; color:var(--text-dim); line-height:1.4;}
+
+  .stat-row{display:flex; gap:10px; margin:18px 0 22px;}
+  .stat-chip{flex:1; background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:10px 12px;}
+  .stat-chip .num{font-family:'IBM Plex Mono'; font-size:18px; font-weight:600;}
+  .stat-chip .lbl{font-size:10.5px; color:var(--text-dim); margin-top:2px;}
+
+  /* --- Task flow --- */
+  .task-header{display:flex; align-items:center; gap:10px; margin-bottom:18px;}
+  .back-btn{background:var(--surface); border:1px solid var(--line); color:var(--text); width:34px; height:34px; border-radius:9px; font-size:16px; cursor:pointer; display:flex; align-items:center; justify-content:center;}
+  .task-title{font-family:'Space Grotesk'; font-weight:700; font-size:18px;}
+  .task-sub{font-size:12px; color:var(--text-dim); font-family:'IBM Plex Mono';}
+
+  .step-track{display:flex; align-items:center; gap:6px; margin-bottom:22px;}
+  .step-dot{flex:1; height:4px; border-radius:3px; background:var(--line);}
+  .step-dot.done{background:var(--accent, var(--good));}
+  .step-dot.active{background:var(--text-dim);}
+
+  .step-card{background:var(--surface); border:1px solid var(--line); border-radius:16px; padding:22px; text-align:center;}
+  .step-label{font-size:11px; text-transform:uppercase; letter-spacing:1.2px; color:var(--text-dim); font-family:'IBM Plex Mono'; margin-bottom:8px;}
+  .step-location{font-family:'Space Grotesk'; font-size:19px; font-weight:700; margin-bottom:4px;}
+  .step-hint{font-size:12.5px; color:var(--text-dim); margin-bottom:20px; line-height:1.5;}
+
+  .scan-frame{width:170px; height:170px; margin:0 auto 20px; border-radius:18px; position:relative; background:#0A1826; border:1px solid var(--line); display:flex; align-items:center; justify-content:center; overflow:hidden;}
+  .scan-frame .corner{position:absolute; width:22px; height:22px; border-color:var(--accent, var(--instruments));}
+  .corner.tl{top:10px; left:10px; border-top:3px solid; border-left:3px solid; border-radius:4px 0 0 0;}
+  .corner.tr{top:10px; right:10px; border-top:3px solid; border-right:3px solid; border-radius:0 4px 0 0;}
+  .corner.bl{bottom:10px; left:10px; border-bottom:3px solid; border-left:3px solid; border-radius:0 0 0 4px;}
+  .corner.br{bottom:10px; right:10px; border-bottom:3px solid; border-right:3px solid; border-radius:0 0 4px 0;}
+  .scan-line{position:absolute; left:14px; right:14px; height:2px; background:var(--accent, var(--instruments)); box-shadow:0 0 8px var(--accent, var(--instruments)); animation:sweep 1.6s ease-in-out infinite;}
+  @keyframes sweep{0%{top:20px;} 50%{top:150px;} 100%{top:20px;}}
+  .scan-check{font-size:56px; color:var(--good); animation:pop .3s ease;}
+  @keyframes pop{from{transform:scale(0.5); opacity:0;} to{transform:scale(1); opacity:1;}}
+
+  .scan-btn{width:100%; background:var(--accent, var(--instruments)); color:#08141F; border:none; padding:14px; border-radius:10px; font-family:'Space Grotesk'; font-weight:700; font-size:15px; cursor:pointer;}
+  .scan-btn:active{transform:scale(0.98);}
+  .ghost-note{margin-top:14px; font-size:11px; color:var(--text-dim); line-height:1.5;}
+
+  .checklist{text-align:left; margin-bottom:20px;}
+  .check-item{display:flex; align-items:center; gap:12px; padding:12px 14px; background:#0E2233; border:1px solid var(--line); border-radius:10px; margin-bottom:8px; cursor:pointer;}
+  .check-item .box{width:20px; height:20px; border-radius:6px; border:2px solid var(--text-dim); flex-shrink:0; display:flex; align-items:center; justify-content:center; font-size:13px;}
+  .check-item.checked .box{background:var(--good); border-color:var(--good); color:#08141F;}
+  .check-item .lbl{font-size:14px;}
+  .check-item .sub{font-size:11px; color:var(--text-dim); margin-top:1px;}
+
+  /* --- Ticket / completion --- */
+  .ticket{background:var(--surface); border:1px dashed var(--line); border-radius:16px; padding:22px; text-align:center; position:relative;}
+  .ticket .icon{font-size:44px; margin-bottom:10px;}
+  .ticket h2{font-family:'Space Grotesk'; font-size:20px; margin:0 0 6px;}
+  .ticket .meta{font-family:'IBM Plex Mono'; font-size:12.5px; color:var(--text-dim); line-height:1.9; text-align:left; background:#0E2233; border-radius:10px; padding:14px 16px; margin:16px 0;}
+  .ticket .meta div{display:flex; justify-content:space-between;}
+  .ticket .meta span:last-child{color:var(--text);}
+
+  /* --- Dashboard --- */
+  .dash-header{display:flex; justify-content:space-between; align-items:center; margin-bottom:18px;}
+  .metric-grid{display:grid; grid-template-columns:1fr 1fr; gap:10px; margin-bottom:20px;}
+  .metric-card{background:var(--surface); border:1px solid var(--line); border-radius:12px; padding:14px;}
+  .metric-card .num{font-family:'IBM Plex Mono'; font-size:24px; font-weight:600;}
+  .metric-card .lbl{font-size:11px; color:var(--text-dim); margin-top:3px;}
+  .log-item{display:flex; align-items:center; gap:12px; padding:12px 4px; border-bottom:1px solid var(--line);}
+  .log-dot{width:8px; height:8px; border-radius:50%; flex-shrink:0;}
+  .log-item .who{font-size:13.5px; font-weight:600;}
+  .log-item .what{font-size:11.5px; color:var(--text-dim);}
+  .log-item .when{margin-left:auto; font-family:'IBM Plex Mono'; font-size:11px; color:var(--text-dim); text-align:right;}
+  .empty-log{color:var(--text-dim); font-size:13px; text-align:center; padding:30px 0;}
+
+  .bottom-nav{display:flex; border-top:1px solid var(--line); background:var(--bg);}
+  .nav-btn{flex:1; padding:12px; text-align:center; font-size:11px; color:var(--text-dim); cursor:pointer; font-family:'Inter'; font-weight:500;}
+  .nav-btn.active{color:var(--text);}
+  .nav-btn .ic{font-size:18px; display:block; margin-bottom:2px;}
+
+  .loading-note{font-size:11px; color:var(--text-dim); text-align:center; padding:8px 0;}
+</style>
+</head>
+<body>
+<div id="root"></div>
+
+<script>
+const ACTIVITIES = [
+  { id:'casecart', name:'Case Cart Up', icon:'🛒', color:'var(--casecart)', desc:'Storeroom → Core',
+    from:'Storeroom · B1', to:'Core · OR Hallway', verb:'Deliver case cart', checklist:['Cart matches case pick list','Cart sealed / wrapped'] },
+  { id:'instruments', name:'Instruments Up', icon:'🧰', color:'var(--instruments)', desc:'SPD → Core',
+    from:'SPD · Sterile Processing', to:'Core · OR Hallway', verb:'Deliver instrument sets', checklist:['Sets match case requirements','Sterility indicators verified'] },
+  { id:'calldown', name:'Call-Down Supplies', icon:'📋', color:'var(--calldown)', desc:'Core → Storeroom',
+    from:'Core · OR Hallway', to:'Storeroom · B1', verb:'Pick call-down items', checklist:['All requested items pulled','Quantities match request'] },
+  { id:'expiry', name:'Expiry Check', icon:'⏳', color:'var(--expiry)', desc:'Bin inspection',
+    from:'Core · Bin Row', to:'Core · Bin Row', verb:'Inspect bin expirations', checklist:['Checked all items in bin','Pulled expired / near-date items','Logged items for restock'] },
+  { id:'replenish', name:'Replenishment', icon:'📦', color:'var(--replenish)', desc:'Storeroom → Bin',
+    from:'Storeroom · B1', to:'Core · Bin Row', verb:'Refill bin from pick list', checklist:['Items pulled from storeroom','Bin refilled to par level'] },
+  { id:'putaway', name:'Order Putaway', icon:'📥', color:'var(--putaway)', desc:'Receiving → Storeroom',
+    from:'Receiving Dock · B1', to:'Storeroom · Shelf Location', verb:'Put away order items',
+    scanType:'barcode',
+    poItems:[
+      { name:'IV Catheter 18G', qty:20 },
+      { name:'Suture Kit — Nylon 3-0', qty:15 },
+      { name:'Sterile Gauze 4x4', qty:30 },
+      { name:'Surgical Gloves — Size 7', qty:25 },
+    ] },
+  { id:'recalls', name:'Recalls', icon:'🚨', color:'var(--recalls)', desc:'Core → Quarantine',
+    from:'Core · Bin Row', to:'Storeroom · Quarantine Area', verb:'Pull recalled items',
+    scanType:'barcode',
+    checklist:['Recalled lot/item confirmed','Item removed from bin','Tagged & moved to quarantine'] },
+  { id:'cyclecount', name:'Cycle Counting', icon:'🔢', color:'var(--cyclecount)', desc:'Bin count verification',
+    from:'Core · Bin Row', to:'Core · Bin Row', verb:'Count & verify bin quantities',
+    checklist:['Physical count matches system count','Discrepancies logged'] },
+  { id:'conversion', name:'Item Conversion', icon:'🔄', color:'var(--conversion)', desc:'UOM / pack size change',
+    from:'Storeroom · B1', to:'Storeroom · B1', verb:'Convert item unit of measure',
+    scanType:'barcode',
+    checklist:['Item barcode scanned','Converted to correct UOM/pack size','Relabeled correctly'] },
+  { id:'returns', name:'Returns', icon:'↩️', color:'var(--returns)', desc:'Core → Storeroom',
+    from:'Core · OR Hallway', to:'Storeroom · Returns Area', verb:'Process unused item returns',
+    checklist:['Unused items identified','Inspected for reuse eligibility','Returned to storeroom stock'] },
+];
+
+let state = {
+  screen: 'id',       // id | home | task | dashboard
+  employee: '',
+  activity: null,
+  step: 0,            // 0 = scan start, 1 = checklist, 2 = scan end, 3 = done
+  scanning: false,
+  scannedStart: false,
+  scannedEnd: false,
+  checks: [],
+  poNumber: null,
+  startTime: null,
+  logs: [],
+  loaded: false,
+};
+
+async function loadLogs(){
+  try{
+    const raw = localStorage.getItem('scp:logs');
+    state.logs = raw ? JSON.parse(raw) : [];
+  }catch(e){ state.logs = []; }
+  state.loaded = true;
+  render();
+}
+
+async function saveLog(entry){
+  state.logs.unshift(entry);
+  try{
+    localStorage.setItem('scp:logs', JSON.stringify(state.logs));
+  }catch(e){ console.error('save failed', e); }
+}
+
+function fmtDuration(ms){
+  const s = Math.round(ms/1000);
+  if(s < 60) return s + 's';
+  const m = Math.floor(s/60), rem = s%60;
+  return m + 'm ' + rem + 's';
+}
+
+function todayCount(){
+  const today = new Date().toDateString();
+  return state.logs.filter(l => new Date(l.completedAt).toDateString() === today).length;
+}
+
+function avgDuration(){
+  if(!state.logs.length) return '—';
+  const avg = state.logs.reduce((a,l)=>a+l.durationMs,0) / state.logs.length;
+  return fmtDuration(avg);
+}
+
+function goHome(){ state.screen='home'; state.activity=null; state.step=0; state.scannedStart=false; state.scannedEnd=false; state.checks=[]; render(); }
+
+function startActivity(act){
+  state.activity = act;
+  state.step = 0;
+  state.scannedStart = false;
+  state.scannedEnd = false;
+  const list = act.poItems || act.checklist;
+  state.checks = list.map(()=>false);
+  state.poNumber = null;
+  state.startTime = Date.now();
+  state.screen = 'task';
+  render();
+}
+
+function genPO(){
+  return 'PO-' + Math.floor(10000 + Math.random()*89999);
+}
+
+function doScan(which){
+  state.scanning = true;
+  render();
+  setTimeout(()=>{
+    state.scanning = false;
+    if(which==='start'){
+      state.scannedStart = true;
+      state.step = 1;
+      if(state.activity.scanType==='barcode') state.poNumber = genPO();
+    }
+    else { state.scannedEnd = true; state.step = 3; completeTask(); }
+    render();
+  }, 1100);
+}
+
+function toggleCheck(i){
+  state.checks[i] = !state.checks[i];
+  render();
+}
+
+function allChecked(){ return state.checks.length===0 || state.checks.every(c=>c); }
+
+function proceedToScanEnd(){ state.step = 2; render(); }
+
+function completeTask(){
+  const entry = {
+    employee: state.employee,
+    activity: state.activity.name,
+    color: state.activity.color,
+    from: state.activity.poItems ? (state.poNumber + ' · ' + state.activity.from) : state.activity.from,
+    to: state.activity.to,
+    startedAt: state.startTime,
+    completedAt: Date.now(),
+    durationMs: Date.now() - state.startTime,
+  };
+  saveLog(entry);
+}
+
+function render(){
+  const root = document.getElementById('root');
+  let html = '';
+
+  // --- ID SCREEN ---
+  if(state.screen==='id'){
+    html += `
+      <div class="id-wrap">
+        <div class="brand" style="margin-bottom:28px;"><span class="brand-mark"></span>Supply Chain Productivity App</div>
+        <h1>Start your shift</h1>
+        <p>Enter your name or badge ID to begin logging runs between the storeroom and the core.</p>
+        <input type="text" id="empInput" placeholder="e.g. J. Alvarez" value="${state.employee}">
+        <button class="primary-btn" id="startShiftBtn" ${state.employee.trim()?'':'disabled'}>Start shift</button>
+      </div>`;
+    root.innerHTML = html;
+    const inp = document.getElementById('empInput');
+    inp.addEventListener('input', e=>{ state.employee = e.target.value; document.getElementById('startShiftBtn').disabled = !state.employee.trim(); });
+    document.getElementById('startShiftBtn').addEventListener('click', ()=>{ if(state.employee.trim()){ state.screen='home'; render(); } });
+    return;
+  }
+
+  // --- TOPBAR (shared) ---
+  html += `
+    <div class="topbar">
+      <div class="brand"><span class="brand-mark"></span>Supply Chain Productivity</div>
+      <div class="badge-pill" id="switchUserBtn">👤 ${state.employee || 'Guest'}</div>
+    </div>`;
+
+  // --- HOME / ACTIVITY GRID ---
+  if(state.screen==='home'){
+    html += `<div class="screen">
+      <div class="greeting">Welcome back, <b>${state.employee}</b></div>
+      <div class="section-title">What are you running?</div>
+      <div class="stat-row">
+        <div class="stat-chip"><div class="num">${todayCount()}</div><div class="lbl">RUNS TODAY</div></div>
+        <div class="stat-chip"><div class="num">${avgDuration()}</div><div class="lbl">AVG DURATION</div></div>
+      </div>
+      <div class="activity-grid">
+        ${ACTIVITIES.map(a => `
+          <div class="activity-card" data-act="${a.id}">
+            <div class="stripe" style="background:${a.color}"></div>
+            <span class="icon">${a.icon}</span>
+            <div class="name">${a.name}</div>
+            <div class="desc">${a.desc}</div>
+          </div>`).join('')}
+      </div>
+    </div>`;
+  }
+
+  // --- TASK FLOW ---
+  if(state.screen==='task' && state.activity){
+    const a = state.activity;
+    const stepDots = [0,1,2].map(i => {
+      let cls = 'step-dot';
+      if(i < state.step) cls += ' done';
+      else if(i === state.step) cls += ' active';
+      return `<div class="${cls}" style="${i<state.step?`background:${a.color}`:''}"></div>`;
+    }).join('');
+
+    html += `<div class="screen" style="--accent:${a.color}">
+      <div class="task-header">
+        <button class="back-btn" id="backBtn">←</button>
+        <div>
+          <div class="task-title">${a.icon} ${a.name}</div>
+          <div class="task-sub">${a.employee||state.employee}</div>
+        </div>
+      </div>
+      <div class="step-track">${stepDots}</div>`;
+
+    if(state.step===0){
+      const isBarcode = a.scanType==='barcode';
+      html += `
+        <div class="step-card">
+          <div class="step-label">Step 1 of 3</div>
+          <div class="step-location">${isBarcode ? 'Scan PO Barcode' : a.from}</div>
+          <div class="step-hint">${isBarcode ? 'Scan the barcode on the purchase order to pull up its item list.' : 'Scan the location QR code at your starting point to begin the timer.'}</div>
+          <div class="scan-frame">
+            ${state.scanning ? `<div class="scan-line"></div><div class="corner tl"></div><div class="corner tr"></div><div class="corner bl"></div><div class="corner br"></div>`
+              : `<div class="corner tl"></div><div class="corner tr"></div><div class="corner bl"></div><div class="corner br"></div><span style="font-size:32px; opacity:.4;">${isBarcode?'▤':'▦'}</span>`}
+          </div>
+          <button class="scan-btn" id="scanStartBtn" ${state.scanning?'disabled':''}>${state.scanning?'Scanning…':(isBarcode?'Simulate scan · PO Barcode':'Simulate scan · ' + a.from)}</button>
+          <div class="ghost-note">${isBarcode ? 'On a real device this reads the PO barcode on the packing slip and loads its items from your system.' : 'On a real device this activates the camera and reads the printed QR tag at each location.'}</div>
+        </div>`;
+    } else if(state.step===1){
+      const usingPO = !!a.poItems;
+      html += `
+        <div class="step-card" style="text-align:left;">
+          <div class="step-label" style="text-align:center;">Step 2 of 3 — ${a.verb}</div>
+          ${usingPO ? `<div style="text-align:center; font-family:'IBM Plex Mono'; font-size:12.5px; color:var(--text-dim); margin-top:6px;">${state.poNumber} · ${a.poItems.length} items to put away</div>` : ''}
+          <div class="checklist" style="margin-top:14px;">
+            ${usingPO ? a.poItems.map((it,i)=>`
+              <div class="check-item ${state.checks[i]?'checked':''}" data-check="${i}">
+                <div class="box">${state.checks[i]?'✓':''}</div>
+                <div><div class="lbl">${it.name}</div><div class="sub">Qty ${it.qty} · put away to shelf</div></div>
+              </div>`).join('')
+            : a.checklist.map((c,i)=>`
+              <div class="check-item ${state.checks[i]?'checked':''}" data-check="${i}">
+                <div class="box">${state.checks[i]?'✓':''}</div>
+                <div><div class="lbl">${c}</div></div>
+              </div>`).join('')}
+          </div>
+          <button class="scan-btn" id="proceedBtn" ${allChecked()?'':'disabled'} style="opacity:${allChecked()?1:0.4}">Confirm & continue to drop-off</button>
+        </div>`;
+    } else if(state.step===2){
+      html += `
+        <div class="step-card">
+          <div class="step-label">Step 3 of 3</div>
+          <div class="step-location">${a.to}</div>
+          <div class="step-hint">Scan the location QR at your drop-off point to close out this run.</div>
+          <div class="scan-frame">
+            ${state.scanning ? `<div class="scan-line"></div><div class="corner tl"></div><div class="corner tr"></div><div class="corner bl"></div><div class="corner br"></div>`
+              : `<div class="corner tl"></div><div class="corner tr"></div><div class="corner bl"></div><div class="corner br"></div><span style="font-size:32px; opacity:.4;">▦</span>`}
+          </div>
+          <button class="scan-btn" id="scanEndBtn" ${state.scanning?'disabled':''}>${state.scanning?'Scanning…':'Simulate scan · ' + a.to}</button>
+        </div>`;
+    } else if(state.step===3){
+      const last = state.logs[0];
+      html += `
+        <div class="ticket">
+          <div class="icon">✅</div>
+          <h2>Run logged</h2>
+          <div class="meta">
+            <div><span>Activity</span><span>${a.name}</span></div>
+            ${a.poItems ? `<div><span>PO Number</span><span>${state.poNumber}</span></div>` : ''}
+            <div><span>From</span><span>${a.poItems ? a.from : a.from}</span></div>
+            <div><span>To</span><span>${a.to}</span></div>
+            <div><span>Duration</span><span>${last?fmtDuration(last.durationMs):'—'}</span></div>
+            <div><span>Logged by</span><span>${state.employee}</span></div>
+          </div>
+          <button class="primary-btn" id="doneBtn">Back to activities</button>
+        </div>`;
+    }
+    html += `</div>`;
+  }
+
+  // --- DASHBOARD ---
+  if(state.screen==='dashboard'){
+    const recent = state.logs.slice(0, 20);
+    html += `<div class="screen">
+      <div class="dash-header"><div class="section-title" style="margin:0;">Manager view</div></div>
+      <div class="metric-grid">
+        <div class="metric-card"><div class="num">${state.logs.length}</div><div class="lbl">TOTAL RUNS LOGGED</div></div>
+        <div class="metric-card"><div class="num">${todayCount()}</div><div class="lbl">RUNS TODAY</div></div>
+        <div class="metric-card"><div class="num">${avgDuration()}</div><div class="lbl">AVG RUN DURATION</div></div>
+        <div class="metric-card"><div class="num">${new Set(state.logs.map(l=>l.employee)).size}</div><div class="lbl">ACTIVE STAFF</div></div>
+      </div>
+      <div class="section-title" style="font-size:15px;">Recent activity</div>
+      ${recent.length ? recent.map(l=>`
+        <div class="log-item">
+          <div class="log-dot" style="background:${l.color}"></div>
+          <div>
+            <div class="who">${l.employee}</div>
+            <div class="what">${l.activity} · ${l.from} → ${l.to}</div>
+          </div>
+          <div class="when">${fmtDuration(l.durationMs)}<br>${new Date(l.completedAt).toLocaleTimeString([], {hour:'2-digit', minute:'2-digit'})}</div>
+        </div>`).join('') : `<div class="empty-log">No runs logged yet this session.</div>`}
+    </div>`;
+  }
+
+  // --- BOTTOM NAV ---
+  if(state.screen!=='id'){
+    html += `
+      <div class="bottom-nav">
+        <div class="nav-btn ${state.screen==='home'||state.screen==='task'?'active':''}" id="navHome"><span class="ic">▦</span>Run</div>
+        <div class="nav-btn ${state.screen==='dashboard'?'active':''}" id="navDash"><span class="ic">📊</span>Dashboard</div>
+      </div>`;
+  }
+
+  root.innerHTML = html;
+  attachHandlers();
+}
+
+function attachHandlers(){
+  const q = sel => document.getElementById(sel);
+  if(q('switchUserBtn')) q('switchUserBtn').onclick = ()=>{ state.screen='id'; render(); };
+  if(q('navHome')) q('navHome').onclick = goHome;
+  if(q('navDash')) q('navDash').onclick = ()=>{ state.screen='dashboard'; render(); };
+  if(q('backBtn')) q('backBtn').onclick = goHome;
+  if(q('scanStartBtn')) q('scanStartBtn').onclick = ()=>doScan('start');
+  if(q('scanEndBtn')) q('scanEndBtn').onclick = ()=>doScan('end');
+  if(q('proceedBtn')) q('proceedBtn').onclick = proceedToScanEnd;
+  if(q('doneBtn')) q('doneBtn').onclick = goHome;
+  document.querySelectorAll('.activity-card').forEach(el=>{
+    el.onclick = ()=>{ const act = ACTIVITIES.find(a=>a.id===el.dataset.act); startActivity(act); };
+  });
+  document.querySelectorAll('.check-item').forEach(el=>{
+    el.onclick = ()=> toggleCheck(parseInt(el.dataset.check));
+  });
+}
+
+loadLogs();
+render();
+</script>
+</body>
+</html>
