@@ -226,9 +226,14 @@ function getActivities(){
     const m = Object.assign({}, a, o);
     m.enabled = o.enabled !== false; m.base = true;
     if(o.from || o.to) m.desc = short(m.from) + ' → ' + short(m.to);
+    m.flow = (o.flow && o.flow.length) ? o.flow : defaultFlow(m);
     return m;
   });
-  const custom = S.config.custom.map(c => Object.assign({ scanType:null, base:false, enabled:true, verb:'Complete this task' }, c, { desc:short(c.from) + ' → ' + short(c.to) }));
+  const custom = S.config.custom.map(c => {
+    const m = Object.assign({ scanType:null, base:false, enabled:true, verb:'Complete this task' }, c, { desc:short(c.from) + ' → ' + short(c.to) });
+    m.flow = (c.flow && c.flow.length) ? c.flow : defaultFlow(m);
+    return m;
+  });
   return base.concat(custom);
 }
 function actById(id){ return getActivities().find(a => a.id === id); }
@@ -239,6 +244,236 @@ function myOpenAssignments(){
     .filter(x => x.operatorId === ME.id && (x.status === 'assigned' || x.status === 'in_progress'))
     .sort((a,b) => (b.priority === 'urgent') - (a.priority === 'urgent') || a.createdAt - b.createdAt);
 }
+
+/* ---------- step pool and flow engine ----------
+   An activity is an ordered list of steps ("flow"). Each step is one of the
+   types below. Administrators build flows on admin.html; operators run them
+   on index.html. The same code draws and runs a step in both places.        */
+const STEP_TYPES = {
+  button: { icon:'👆', name:'Press a button', desc:'Worker taps a button to confirm something is done.',
+    defaults:{ label:'Confirm the work is done', hint:'', btn:'Done' },
+    fields:[ ['label','What the worker sees','text'], ['hint','Extra help (optional)','textarea'], ['btn','Button text','text'] ] },
+  scan: { icon:'▦', name:'Scan QR / barcode', desc:'Worker scans a location QR code or an item or PO barcode.',
+    defaults:{ label:'Scan the code', hint:'', kind:'qr', saveAs:'' },
+    fields:[ ['label','What the worker sees','text'], ['hint','Extra help (optional)','textarea'],
+      ['kind','Type of code','select',[['qr','Location QR code'],['barcode','Item or PO barcode']]],
+      ['saveAs','Save the scanned value as (optional, e.g. PO number)','text'] ] },
+  text: { icon:'⌨️', name:'Type text', desc:'Worker types a short note, name, lot number or comment.',
+    defaults:{ label:'Enter the details', hint:'', placeholder:'', long:false, required:true },
+    fields:[ ['label','What the worker sees','text'], ['hint','Extra help (optional)','textarea'], ['placeholder','Placeholder inside the box (optional)','text'],
+      ['long','Allow several lines','bool'], ['required','Worker must fill this in','bool'] ] },
+  number: { icon:'🔢', name:'Type a number', desc:'Worker enters a count or quantity.',
+    defaults:{ label:'Enter the quantity', hint:'', unit:'', min:'', max:'', required:true },
+    fields:[ ['label','What the worker sees','text'], ['hint','Extra help (optional)','textarea'], ['unit','Unit shown next to the number (optional)','text'],
+      ['min','Lowest allowed number (optional)','num'], ['max','Highest allowed number (optional)','num'], ['required','Worker must fill this in','bool'] ] },
+  photo: { icon:'📷', name:'Take a photo', desc:'Worker takes a picture with the phone camera.',
+    defaults:{ label:'Take a photo', hint:'', required:true },
+    fields:[ ['label','What the worker sees','text'], ['hint','Extra help (optional)','textarea'], ['required','Worker must take a photo','bool'] ] },
+  choice: { icon:'🔘', name:'Choose an option', desc:'Worker taps one answer from a list you write.',
+    defaults:{ label:'Choose one', hint:'', options:['Yes','No'], required:true },
+    fields:[ ['label','What the worker sees','text'], ['hint','Extra help (optional)','textarea'], ['options','Options (one per line)','list'], ['required','Worker must answer','bool'] ] },
+  checklist: { icon:'☑️', name:'Checklist', desc:'Worker ticks off every item before moving on.',
+    defaults:{ label:'Check each item', hint:'', items:['First item'] },
+    fields:[ ['label','What the worker sees','text'], ['hint','Extra help (optional)','textarea'], ['items','Items (one per line)','list'] ] },
+};
+function newStep(type){ return Object.assign({ id:newId('s'), type }, JSON.parse(JSON.stringify(STEP_TYPES[type].defaults))); }
+function fieldKind(type, k){ const f = STEP_TYPES[type].fields.find(x => x[0] === k); return f ? f[2] : 'text'; }
+function stepSummary(s){
+  const bits = [];
+  if(s.type === 'scan'){ bits.push(s.kind === 'barcode' ? 'barcode' : 'location QR'); if(s.saveAs) bits.push('saved as ' + s.saveAs); }
+  if(s.type === 'checklist') bits.push((s.items || []).filter(x => String(x).trim()).length + ' items');
+  if(s.type === 'choice') bits.push((s.options || []).filter(x => String(x).trim()).length + ' options');
+  if(s.type === 'number' && s.unit) bits.push(s.unit);
+  if(['text','number','photo','choice'].includes(s.type) && !s.required) bits.push('optional');
+  return bits.length ? ' · ' + bits.join(' · ') : '';
+}
+
+/* The standard flow every activity starts with: scan start, do the work, scan drop-off. */
+function defaultFlow(a){
+  const po = !!a.poItems;
+  let start;
+  if(po) start = { type:'scan', label:'Scan PO Barcode', hint:'Scan the barcode on the purchase order to pull up its item list.', kind:'barcode', saveAs:'PO number' };
+  else if(a.id === 'recalls') start = { type:'scan', label:'Scan Recalled Item', hint:'Scan the barcode on the recalled item to confirm the lot.', kind:'barcode', saveAs:'Item barcode' };
+  else if(a.id === 'conversion') start = { type:'scan', label:'Scan Item Barcode', hint:'Scan the barcode of the item you are converting.', kind:'barcode', saveAs:'Item barcode' };
+  else if(a.scanType === 'barcode') start = { type:'scan', label:'Scan Barcode', hint:'Scan the item barcode to begin.', kind:'barcode', saveAs:'' };
+  else start = { type:'scan', label:'{from}', hint:'Scan the location QR code at your starting point to begin the timer.', kind:'qr', saveAs:'' };
+  const items = po ? a.poItems.map(i => i.name + ' · Qty ' + i.qty) : (a.checklist || []).filter(Boolean);
+  const mid = items.length
+    ? { type:'checklist', label:a.verb || 'Do the work', hint:po ? 'Put each item away to its shelf, then tick it off.' : '', items }
+    : { type:'button', label:a.verb || 'Do the work', hint:'Press the button when the work is finished.', btn:'Done' };
+  const end = { type:'scan', label:'{to}', hint:'Scan the location QR at your drop-off point to close out this run.', kind:'qr', saveAs:'' };
+  return [start, mid, end].map((s, i) => Object.assign({ id:(a.id || 'x') + '_s' + (i + 1) }, s));
+}
+function standardFlow(id){
+  const b = ACTIVITIES_BASE.find(x => x.id === id); if(!b) return null;
+  const o = Object.assign({}, S.config.over[id] || {}); delete o.flow;
+  return defaultFlow(Object.assign({}, b, o));
+}
+/* Checks and tidies a flow before it is saved. Returns { flow } or { err }. */
+function cleanFlow(flow){
+  if(!flow.length) return { err:'Add at least one step to this activity.' };
+  const out = [];
+  for(let i = 0; i < flow.length; i++){
+    const s = Object.assign({}, flow[i]), T = STEP_TYPES[s.type], n = 'Step ' + (i + 1) + ' (' + T.name + ')';
+    s.label = String(s.label || '').trim(); s.hint = String(s.hint || '').trim();
+    if(!s.label) return { err:n + ' needs text for the worker to read.' };
+    if(s.type === 'choice'){ s.options = (s.options || []).map(x => String(x).trim()).filter(Boolean); if(s.options.length < 2) return { err:n + ' needs at least two options.' }; }
+    if(s.type === 'checklist'){ s.items = (s.items || []).map(x => String(x).trim()).filter(Boolean); if(!s.items.length) return { err:n + ' needs at least one item.' }; }
+    if(s.type === 'number'){
+      ['min','max'].forEach(k => { const v = String(s[k] == null ? '' : s[k]).trim(); s[k] = v === '' ? '' : Number(v); });
+      if((s.min !== '' && isNaN(s.min)) || (s.max !== '' && isNaN(s.max))) return { err:n + ': lowest and highest must be numbers.' };
+      if(s.min !== '' && s.max !== '' && s.min > s.max) return { err:n + ': the lowest number is higher than the highest.' };
+    }
+    out.push(s);
+  }
+  return { flow:out };
+}
+
+/* ----- running a flow ----- */
+function flowStart(act){
+  return { act, flow:act.flow, i:0, vals:[], startTime:Date.now(), stepStart:Date.now(), scanning:false, tmp:{}, err:'', done:false, cancelled:false, entry:null };
+}
+function flowText(run, str){
+  return String(str == null ? '' : str).replace(/\{([^}]+)\}/g, (m, k) => {
+    const key = k.trim().toLowerCase();
+    if(key === 'from') return run.act.from; if(key === 'to') return run.act.to;
+    const v = run.vals.find(x => x.key && x.key.toLowerCase() === key);
+    return v ? v.value : m;
+  });
+}
+function flowAdvance(run, ctx, entry){
+  if(run.cancelled || run.done) return;
+  const s = run.flow[run.i], now = Date.now();
+  const key = s.type === 'scan' ? (s.saveAs || '') : (s.type === 'button' || s.type === 'checklist') ? '' : flowText(run, s.label);
+  run.vals.push(Object.assign({ id:s.id, type:s.type, label:flowText(run, s.label), key, at:now, secs:Math.round((now - run.stepStart) / 1000) }, entry));
+  run.tmp = {}; run.err = ''; run.stepStart = now; run.i++;
+  if(run.i >= run.flow.length){ run.done = true; ctx.complete(run); }
+  ctx.render();
+}
+function simScan(run, s){
+  const n = Math.floor(10000 + Math.random() * 89999);
+  if(s.kind === 'barcode') return (/po/i.test((s.saveAs || '') + ' ' + s.label) ? 'PO-' : 'BC-') + n;
+  if(/\{from\}/i.test(s.label)) return run.act.from;
+  if(/\{to\}/i.test(s.label)) return run.act.to;
+  return 'QR-' + n;
+}
+function shrinkImage(file, max, q){
+  return new Promise((res, rej) => {
+    const r = new FileReader();
+    r.onerror = () => rej(new Error('Could not read the photo.'));
+    r.onload = () => {
+      const im = new Image();
+      im.onerror = () => rej(new Error('That file is not a picture.'));
+      im.onload = () => {
+        const k = Math.min(1, max / Math.max(im.width, im.height)), c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(im.width * k)); c.height = Math.max(1, Math.round(im.height * k));
+        c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+        res(c.toDataURL('image/jpeg', q));
+      };
+      im.src = r.result;
+    };
+    r.readAsDataURL(file);
+  });
+}
+const FlowActions = {
+  flScan(run, d, ctx){
+    if(run.scanning) return;
+    const s = run.flow[run.i]; run.scanning = true; ctx.render();
+    setTimeout(() => { run.scanning = false; flowAdvance(run, ctx, { value:simScan(run, s) }); }, 1100);
+  },
+  flPress(run, d, ctx){ flowAdvance(run, ctx, { value:'' }); },
+  flPick(run, d, ctx){ const s = run.flow[run.i]; flowAdvance(run, ctx, { value:s.options[+d.id] }); },
+  flCheck(run, d, ctx){ const s = run.flow[run.i]; run.tmp.checks = run.tmp.checks || s.items.map(() => false); run.tmp.checks[+d.id] = !run.tmp.checks[+d.id]; ctx.render(); },
+  flChecked(run, d, ctx){
+    const s = run.flow[run.i], c = run.tmp.checks || [];
+    if(s.items.every((_, i) => c[i])) flowAdvance(run, ctx, { value:s.items.length + ' of ' + s.items.length + ' items checked' });
+  },
+  flSkip(run, d, ctx){ flowAdvance(run, ctx, { value:'(skipped)', skipped:true }); },
+  flBack(run, d, ctx){ if(run.i > 0){ run.vals.pop(); run.i--; run.tmp = {}; run.err = ''; run.stepStart = Date.now(); ctx.render(); } },
+  flPhotoPick(run){ const f = document.getElementById('fl_photo'); if(f) f.click(); },
+  flSubmit(run, d, ctx){
+    const s = run.flow[run.i], inp = document.getElementById('fl_in');
+    if(s.type === 'text'){
+      const v = (inp ? inp.value : '').trim(); run.tmp.text = v;
+      if(!v && s.required){ run.err = 'Please type something to continue.'; ctx.render(); return; }
+      flowAdvance(run, ctx, { value:v });
+    } else if(s.type === 'number'){
+      const raw = (inp ? inp.value : '').trim(); run.tmp.text = raw;
+      if(raw === ''){ if(s.required){ run.err = 'Please enter a number to continue.'; ctx.render(); return; } flowAdvance(run, ctx, { value:'' }); return; }
+      const n = Number(raw);
+      if(isNaN(n)){ run.err = 'That is not a number.'; ctx.render(); return; }
+      if(s.min !== '' && s.min != null && n < s.min){ run.err = 'The number must be at least ' + s.min + '.'; ctx.render(); return; }
+      if(s.max !== '' && s.max != null && n > s.max){ run.err = 'The number must be at most ' + s.max + '.'; ctx.render(); return; }
+      flowAdvance(run, ctx, { value:String(n) + (s.unit ? ' ' + s.unit : ''), num:n });
+    } else if(s.type === 'photo'){
+      if(!run.tmp.photo){ run.err = 'Take a photo to continue.'; ctx.render(); return; }
+      flowAdvance(run, ctx, { value:'Photo taken', photo:run.tmp.photo });
+    }
+  },
+};
+function flowDispatch(name, run, d, ctx){ const f = FlowActions[name]; if(f && run && !run.done && !run.cancelled) f(run, d || {}, ctx); }
+async function flowOnFile(run, input, ctx){
+  const f = input.files && input.files[0]; if(!f || !run || run.cancelled) return;
+  try{ run.tmp.photo = await shrinkImage(f, 800, 0.6); run.err = ''; }
+  catch(e){ run.err = e.message || 'Could not use that photo.'; }
+  input.value = ''; ctx.render();
+}
+function flowView(run){
+  const a = run.act, n = run.flow.length, s = run.flow[run.i], T = STEP_TYPES[s.type];
+  const dots = run.flow.map((x, i) => {
+    let cls = 'step-dot'; if(i < run.i) cls += ' done'; else if(i === run.i) cls += ' active';
+    return `<div class="${cls}" style="${i < run.i ? 'background:' + a.color : ''}"></div>`;
+  }).join('');
+  const corners = '<div class="corner tl"></div><div class="corner tr"></div><div class="corner bl"></div><div class="corner br"></div>';
+  const head = `<div class="step-label">Step ${run.i + 1} of ${n} · ${T.name}</div>
+    <div class="step-location">${esc(flowText(run, s.label))}</div>
+    <div class="step-hint">${esc(flowText(run, s.hint)).replace(/\n/g, '<br>')}</div>`;
+  const err = run.err ? `<div class="err" style="margin:0 0 12px;">${esc(run.err)}</div>` : '';
+  const back = run.i > 0 ? '<div style="margin-top:14px;"><a data-do="flBack" style="color:var(--text-dim); font-size:12px; text-decoration:underline; cursor:pointer;">← Previous step</a></div>' : '';
+  const skip = (!s.required && s.type !== 'scan' && s.type !== 'button' && s.type !== 'checklist') ? '<div style="margin-top:10px;"><a data-do="flSkip" style="color:var(--text-dim); font-size:12.5px; text-decoration:underline; cursor:pointer;">Skip this step</a></div>' : '';
+  let body = '', left = false;
+  if(s.type === 'scan'){
+    body = `<div class="scan-frame">${corners}${run.scanning ? '<div class="scan-line"></div>' : `<span style="font-size:32px; opacity:.4;">${s.kind === 'barcode' ? '▤' : '▦'}</span>`}</div>
+      <button class="scan-btn" data-do="flScan" ${run.scanning ? 'disabled' : ''}>${run.scanning ? 'Scanning…' : 'Simulate scan'}</button>
+      <div class="ghost-note">Scanning is simulated in this version. Tap the button to record a scan.</div>`;
+  } else if(s.type === 'button'){
+    body = `<button class="scan-btn" data-do="flPress">${esc(flowText(run, s.btn) || 'Done')}</button>`;
+  } else if(s.type === 'text'){
+    body = (s.long ? `<textarea id="fl_in" placeholder="${esc(s.placeholder || '')}">${esc(run.tmp.text || '')}</textarea>`
+      : `<input type="text" id="fl_in" placeholder="${esc(s.placeholder || '')}" value="${esc(run.tmp.text || '')}" autocomplete="off">`)
+      + `<button class="scan-btn" style="margin-top:14px;" data-do="flSubmit">Continue</button>`;
+  } else if(s.type === 'number'){
+    body = `<div style="display:flex; align-items:center; gap:10px;"><input type="number" id="fl_in" inputmode="decimal" placeholder="0" value="${esc(run.tmp.text || '')}" style="font-size:20px; text-align:center;">${s.unit ? `<span style="color:var(--text-dim);">${esc(s.unit)}</span>` : ''}</div>`
+      + ((s.min !== '' && s.min != null) || (s.max !== '' && s.max != null) ? `<div class="mini" style="margin-top:6px;">Allowed: ${s.min !== '' && s.min != null ? s.min : 'any'} to ${s.max !== '' && s.max != null ? s.max : 'any'}</div>` : '')
+      + `<button class="scan-btn" style="margin-top:14px;" data-do="flSubmit">Continue</button>`;
+  } else if(s.type === 'photo'){
+    body = `<input type="file" id="fl_photo" accept="image/*" capture="environment" style="display:none">`
+      + (run.tmp.photo ? `<img src="${run.tmp.photo}" alt="Your photo" style="width:100%; max-height:300px; object-fit:contain; border-radius:10px; background:#0A1826; margin-bottom:14px;">
+          <button class="scan-btn" data-do="flSubmit">Use this photo</button>
+          <div style="margin-top:10px;"><a data-do="flPhotoPick" style="color:var(--text-dim); font-size:12.5px; text-decoration:underline; cursor:pointer;">Retake</a></div>`
+        : `<div class="scan-frame">${corners}<span style="font-size:36px; opacity:.4;">📷</span></div><button class="scan-btn" data-do="flPhotoPick">📷 Take photo</button>`);
+  } else if(s.type === 'choice'){
+    body = s.options.map((o, i) => `<button class="btn block" style="margin-top:${i ? 8 : 0}px; font-size:15px;" data-do="flPick" data-id="${i}">${esc(o)}</button>`).join('');
+  } else if(s.type === 'checklist'){
+    const c = run.tmp.checks || [], ok = s.items.every((_, i) => c[i]); left = true;
+    body = `<div class="checklist">${s.items.map((it, i) => `<div class="check-item ${c[i] ? 'checked' : ''}" data-do="flCheck" data-id="${i}">
+        <div class="box">${c[i] ? '✓' : ''}</div><div><div class="lbl">${esc(it)}</div></div></div>`).join('')}</div>
+      <button class="scan-btn" data-do="flChecked" ${ok ? '' : 'disabled'} style="margin-top:6px; opacity:${ok ? 1 : 0.4}">Confirm & continue</button>`;
+  }
+  return `<div class="step-track">${dots}</div><div class="step-card" ${left ? 'style="text-align:left;"' : ''}>${head}${err}${body}${skip}${back}</div>`;
+}
+function stepsDetail(steps){
+  return (steps || []).map(v => `<div class="audit-item"><b>${esc(v.label)}</b>${v.value ? ': ' + esc(v.value) : ''}<span class="mini"> · ${v.secs}s</span></div>`).join('');
+}
+
+/* ----- photos are kept apart from run records so those stay small ----- */
+async function dbGetPhoto(id){
+  if(!REMOTE){ const p = lsGet('photos', []).find(x => x.id === id); return p ? p.data : null; }
+  const r = await rest('GET', 'photos?id=eq.' + encodeURIComponent(id) + '&select=data');
+  return r && r[0] && r[0].data ? r[0].data.data : null;
+}
+function savePhoto(id, logId, dataUrl){ return track(dbPut('photos', { id, logId, data:dataUrl })); }
+function deletePhotos(ids){ return Promise.all((ids || []).map(id => track(dbDel('photos', id)))); }
 
 /* ---------- formatting ---------- */
 function fmtDuration(ms){

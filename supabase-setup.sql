@@ -16,6 +16,8 @@ create table if not exists public.logs        (id text primary key, data jsonb n
 create table if not exists public.assignments (id text primary key, data jsonb not null, created_at timestamptz not null default now());
 create table if not exists public.audit       (id text primary key, data jsonb not null, created_at timestamptz not null default now());
 create table if not exists public.settings    (id text primary key, data jsonb not null, created_at timestamptz not null default now());
+-- Photos taken during a run are kept here, apart from the run records.
+create table if not exists public.photos      (id text primary key, data jsonb not null, created_at timestamptz not null default now());
 
 -- PROTOTYPE ACCESS RULES.
 -- These let anyone who has the site address read and change the data, because
@@ -28,18 +30,21 @@ alter table public.logs        enable row level security;
 alter table public.assignments enable row level security;
 alter table public.audit       enable row level security;
 alter table public.settings    enable row level security;
+alter table public.photos      enable row level security;
 
 drop policy if exists "prototype open access" on public.users;
 drop policy if exists "prototype open access" on public.logs;
 drop policy if exists "prototype open access" on public.assignments;
 drop policy if exists "prototype open access" on public.audit;
 drop policy if exists "prototype open access" on public.settings;
+drop policy if exists "prototype open access" on public.photos;
 
 create policy "prototype open access" on public.users       for all to anon using (true) with check (true);
 create policy "prototype open access" on public.logs        for all to anon using (true) with check (true);
 create policy "prototype open access" on public.assignments for all to anon using (true) with check (true);
 create policy "prototype open access" on public.audit       for all to anon using (true) with check (true);
 create policy "prototype open access" on public.settings    for all to anon using (true) with check (true);
+create policy "prototype open access" on public.photos      for all to anon using (true) with check (true);
 
 -- First administrator. Sign in at admin.html as  Admin  with the PIN below,
 -- then create your real users on the Configuration > Users screen.

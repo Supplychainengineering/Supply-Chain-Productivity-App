@@ -19,8 +19,11 @@ function forceSignOut(){ ME = null; sessionSet('admin-user', null); clearEditing
 const st = {
   screen:'login', section:null, loginName:'', loginError:'', busy:false,
   editLog:null, addLog:false, editAct:null, addAct:false, addUser:false, editDept:null, addDept:false,
+  actDraft:null, flowDraft:[], editStep:null, preview:null, formErr:'', openLog:null, photos:{},
 };
-function clearEditing(){ st.editLog = null; st.addLog = false; st.editAct = null; st.addAct = false; st.addUser = false; st.editDept = null; st.addDept = false; }
+const prevCtx = { render:() => render(), complete:() => {} };
+function clearEditing(){ st.editLog = null; st.addLog = false; st.editAct = null; st.addAct = false; st.addUser = false; st.editDept = null; st.addDept = false; resetActDraft(); }
+function resetActDraft(){ if(st.preview) st.preview.cancelled = true; st.actDraft = null; st.flowDraft = []; st.editStep = null; st.preview = null; st.formErr = ''; }
 function isEditing(){ return st.editLog || st.addLog || st.editAct || st.addAct || st.addUser || st.editDept || st.addDept; }
 
 /* ---------- chrome ---------- */
@@ -110,19 +113,76 @@ function usersSection(){
 }
 
 /* ----- activities ----- */
+function openActForm(a){
+  resetActDraft();
+  st.actDraft = a ? { name:a.name, dept:a.dept, from:a.from, to:a.to } : { name:'', icon:'📋', color:'Blue', dept:'nursing', from:'', to:'' };
+  st.flowDraft = JSON.parse(JSON.stringify(a ? a.flow : defaultFlow({ id:'new', verb:'Do the work', from:'', to:'' })));
+}
+function stepForm(s){
+  const T = STEP_TYPES[s.type];
+  return `<div class="flow-form">${T.fields.map(([k, lbl, kind, opts]) => {
+    const v = s[k];
+    if(kind === 'bool') return `<label class="chk"><input type="checkbox" data-sf="${k}" ${v ? 'checked' : ''}> ${lbl}</label>`;
+    let inner;
+    if(kind === 'select') inner = `<select data-sf="${k}">${opts.map(([val, name]) => `<option value="${val}" ${v === val ? 'selected' : ''}>${name}</option>`).join('')}</select>`;
+    else if(kind === 'list') inner = `<textarea data-sf="${k}" style="min-height:90px;">${esc((v || []).join('\n'))}</textarea>`;
+    else if(kind === 'textarea') inner = `<textarea data-sf="${k}" style="min-height:58px;">${esc(v)}</textarea>`;
+    else if(kind === 'num') inner = `<input type="number" data-sf="${k}" value="${esc(v)}">`;
+    else inner = `<input type="text" data-sf="${k}" value="${esc(v)}">`;
+    return `<label class="f">${lbl}</label>${inner}`;
+  }).join('')}
+    <div class="btn-row"><button class="btn sm" data-do="stepEdit" data-id="${s.id}">Done editing</button></div></div>`;
+}
+function previewPanel(){
+  const run = st.preview, a = run.act;
+  const inner = run.done
+    ? `<div class="step-card"><div style="font-size:36px;">✅</div><div class="step-location">Preview finished</div>
+        <div class="step-hint">The worker would now see the “Run logged” ticket. Nothing was saved.</div>
+        <div style="text-align:left; margin-bottom:14px;">${stepsDetail(run.vals)}</div>
+        <button class="scan-btn" data-do="prevOpen">Restart preview</button></div>`
+    : flowView(run);
+  return `<div class="panel" style="--accent:${a.color}; background:#0E2233;">
+    <div class="row"><div class="grow"><b>Preview</b> <span class="mini">· what the worker sees. Nothing is logged.</span></div><button class="btn sm" data-do="prevClose">Close</button></div>
+    <div style="margin-top:14px;">${inner}</div></div>`;
+}
+function flowBuilder(){
+  const f = st.flowDraft;
+  return `<div class="sec-title" style="margin-top:20px;">Steps <span class="chip">${f.length}</span></div>
+    <div class="mini" style="margin-bottom:10px;">Workers go through these steps in order, top to bottom. Pick steps from the pool below, then use ↑ ↓ to set the order. Tip: write <b>{from}</b> or <b>{to}</b> in a step’s text to show this activity’s start or drop-off location.</div>
+    ${st.preview ? previewPanel() : ''}
+    ${f.map((s, i) => {
+      const T = STEP_TYPES[s.type], open = st.editStep === s.id;
+      return `<div class="flow-step ${open ? 'open' : ''}">
+        <div class="row">
+          <div class="flow-num">${i + 1}</div><span class="flow-ic">${T.icon}</span>
+          <div class="grow" data-do="stepEdit" data-id="${s.id}" style="cursor:pointer;"><div class="flow-t">${esc(s.label || '(no text yet)')}</div><div class="mini">${T.name}${esc(stepSummary(s))}</div></div>
+          <div class="flow-btns">
+            <button class="btn sm" data-do="stepUp" data-id="${s.id}" title="Move up" ${i === 0 ? 'disabled style="opacity:.35"' : ''}>↑</button>
+            <button class="btn sm" data-do="stepDown" data-id="${s.id}" title="Move down" ${i === f.length - 1 ? 'disabled style="opacity:.35"' : ''}>↓</button>
+            <button class="btn sm" data-do="stepEdit" data-id="${s.id}">${open ? 'Close' : 'Edit'}</button>
+            <button class="btn sm" data-do="stepDup" data-id="${s.id}" title="Duplicate">⧉</button>
+            <button class="btn sm danger" data-do="stepDel" data-id="${s.id}" title="Remove">✕</button>
+          </div></div>
+        ${open ? stepForm(s) : ''}</div>`;
+    }).join('')}
+    <div class="mini" style="margin:14px 0 8px; text-transform:uppercase; letter-spacing:.8px;">Step pool · tap to add to the end</div>
+    <div class="pool-grid">${Object.entries(STEP_TYPES).map(([k, T]) => `<button class="pool-btn" data-do="stepAdd" data-id="${k}"><span class="pi">${T.icon}</span><b>${T.name}</b><small>${T.desc}</small></button>`).join('')}</div>
+    <div class="btn-row"><button class="btn" data-do="prevOpen">▶ Preview as a worker</button>
+      ${st.editAct && actById(st.editAct) && actById(st.editAct).base ? '<button class="btn" data-do="stepReset">Reset to the standard steps</button>' : ''}</div>`;
+}
 function actForm(a){
-  const isNew = !a, isPO = a && a.poItems;
+  const isNew = !a, D = st.actDraft || {};
   return `<div class="panel" style="border-color:var(--instruments);">
     <div class="sec-title" style="margin-top:0;">${isNew ? 'Add activity' : 'Edit activity'}</div>
-    <label class="f" style="margin-top:0;">Name</label><input type="text" id="c_name" value="${isNew ? '' : esc(a.name)}" placeholder="e.g. Linen Cart Delivery">
-    ${isNew ? `<label class="f">Icon (emoji)</label><input type="text" id="c_icon" value="📋" maxlength="4">
-    <label class="f">Color</label><select id="c_color">${Object.keys(COLORS).map(k => `<option value="${k}">${k}</option>`).join('')}</select>` : ''}
-    <label class="f">Department</label><select id="c_dept">${deptOptions(isNew ? 'nursing' : a.dept)}</select>
-    <label class="f">Start location</label><input type="text" id="c_from" value="${isNew ? '' : esc(a.from)}" placeholder="e.g. Linen Room · B1">
-    <label class="f">Drop-off location</label><input type="text" id="c_to" value="${isNew ? '' : esc(a.to)}" placeholder="e.g. Core · OR Hallway">
-    ${isPO ? '<div class="mini" style="margin-top:12px;">The item list for this activity comes from the scanned purchase order.</div>'
-      : `<label class="f">Checklist (one item per line)</label><textarea id="c_list" placeholder="One checklist item per line">${isNew ? '' : esc((a.checklist || []).join('\n'))}</textarea>`}
-    <div class="btn-row"><button class="btn primary" data-do="${isNew ? 'saveNewAct' : 'saveAct'}" data-id="${isNew ? '' : a.id}">Save</button>
+    <label class="f" style="margin-top:0;">Name</label><input type="text" data-ad="name" value="${esc(D.name)}" placeholder="e.g. Linen Cart Delivery">
+    ${isNew ? `<label class="f">Icon (emoji)</label><input type="text" data-ad="icon" value="${esc(D.icon)}" maxlength="4">
+    <label class="f">Color</label><select data-ad="color">${Object.keys(COLORS).map(k => `<option value="${k}" ${D.color === k ? 'selected' : ''}>${k}</option>`).join('')}</select>` : ''}
+    <label class="f">Department</label><select data-ad="dept">${deptOptions(D.dept)}</select>
+    <label class="f">Start location</label><input type="text" data-ad="from" value="${esc(D.from)}" placeholder="e.g. Linen Room · B1">
+    <label class="f">Drop-off location</label><input type="text" data-ad="to" value="${esc(D.to)}" placeholder="e.g. Core · OR Hallway">
+    ${flowBuilder()}
+    ${st.formErr ? `<div class="err" style="margin-top:14px;">${esc(st.formErr)}</div>` : ''}
+    <div class="btn-row"><button class="btn primary" data-do="${isNew ? 'saveNewAct' : 'saveAct'}" data-id="${isNew ? '' : a.id}">Save activity</button>
       <button class="btn" data-do="cancelAct">Cancel</button>
       ${!isNew && !a.base ? `<button class="btn danger" data-do="delCustom" data-id="${a.id}">Delete activity</button>` : ''}</div>
   </div>`;
@@ -130,7 +190,7 @@ function actForm(a){
 function activitiesSection(){
   const acts = getActivities();
   return `<div class="screen">${cfgHeader('Activities')}
-    <div class="mini" style="margin-bottom:10px;">Choose which activities operators see, where they appear, and what each checklist says. The switch hides an activity without deleting it.</div>
+    <div class="mini" style="margin-bottom:10px;">Choose which activities operators see and build the steps of each one. The switch hides an activity without deleting it.</div>
     ${flashHtml()}
     <div class="btn-row" style="margin-top:0; margin-bottom:12px;"><button class="btn primary" data-do="toggleAddAct">＋ Add activity</button></div>
     ${st.addAct ? actForm(null) : ''}
@@ -141,7 +201,7 @@ function activitiesSection(){
           <div class="panel" style="padding:11px 14px; ${a.enabled ? '' : 'opacity:.55;'}">
             <div class="row"><span style="font-size:20px;">${a.icon}</span>
               <div class="grow"><div style="font-weight:600; font-size:13.5px;">${esc(a.name)}${a.base ? '' : '<span class="tag-edited" style="color:var(--instruments); border-color:var(--line);">custom</span>'}</div>
-                <div class="mini">${esc(a.desc)}</div></div>
+                <div class="mini">${esc(a.desc)} · ${pl(a.flow.length, 'step')}</div></div>
               <button class="btn sm" data-do="editAct" data-id="${a.id}">Edit</button>
               <button class="tog ${a.enabled ? 'on' : ''}" data-do="toggleAct" data-id="${a.id}" title="Show or hide for operators"></button></div>
           </div>`).join('') : '<div class="mini" style="padding:2px 0 6px;">No activities yet.</div>');
@@ -214,6 +274,11 @@ function logForm(l){
       <button class="btn" data-do="cancelLog">Cancel</button></div>
   </div>`;
 }
+function logDetail(l){
+  return `<div style="margin-top:10px; border-top:1px solid var(--line); padding-top:8px;">${(l.steps || []).map(v => `<div class="audit-item"><b>${esc(v.label)}</b>${v.value ? ': ' + esc(v.value) : ''}<span class="mini"> · ${v.secs}s</span>
+    ${v.photoId ? (st.photos[v.photoId] ? `<br><img src="${st.photos[v.photoId]}" alt="Photo from this run" style="max-width:100%; max-height:260px; border-radius:8px; margin-top:6px;">`
+      : `<br><button class="btn sm" style="margin-top:6px;" data-do="showPhoto" data-id="${v.photoId}">View photo</button>`) : ''}</div>`).join('')}</div>`;
+}
 function dataSection(){
   const rows = S.logs.slice(0, 50);
   return `<div class="screen">${cfgHeader('Run data & audit')}
@@ -232,9 +297,9 @@ function dataSection(){
           <div class="log-dot" style="background:${l.color}"></div>
           <div class="grow"><div style="font-weight:600; font-size:13.5px;">${esc(l.employee)}${l.edited ? '<span class="tag-edited">edited</span>' : ''}${l.manual ? '<span class="tag-edited">manual</span>' : ''}</div>
             <div class="mini">${l.department ? esc(l.department) + ' · ' : ''}${esc(l.activity)}<br>${fmtDuration(l.durationMs)} · ${fmtDateTime(l.completedAt)}</div></div>
-          <div style="display:flex; gap:6px;"><button class="btn sm" data-do="editLog" data-id="${l.id}">Edit</button>
+          <div style="display:flex; gap:6px;">${l.steps && l.steps.length ? `<button class="btn sm" data-do="toggleLog" data-id="${l.id}">${st.openLog === l.id ? 'Hide' : 'Steps'}</button>` : ''}<button class="btn sm" data-do="editLog" data-id="${l.id}">Edit</button>
             <button class="btn sm danger" data-do="delLog" data-id="${l.id}">Delete</button></div>
-        </div></div>`).join('') : '<div class="empty-log">No run records yet.</div>'}
+        </div>${st.openLog === l.id ? logDetail(l) : ''}</div>`).join('') : '<div class="empty-log">No run records yet.</div>'}
     ${S.logs.length > 50 ? `<div class="mini">Showing the latest 50 of ${S.logs.length}. Export CSV for everything.</div>` : ''}
     <div class="sec-title">Audit log</div>
     <div class="panel">${S.audit.length ? S.audit.slice(0, 25).map(a =>
@@ -285,7 +350,7 @@ const A = {
   cfgOpen(d){ clearEditing(); st.section = d.id; render(); },
   cfgBack(){ clearEditing(); st.section = null; render(); },
   quickUser(){ clearEditing(); st.section = 'users'; st.addUser = true; render(); },
-  quickAct(){ clearEditing(); st.section = 'activities'; st.addAct = true; render(); },
+  quickAct(){ clearEditing(); st.section = 'activities'; st.addAct = true; openActForm(null); render(); },
   quickDept(){ clearEditing(); st.section = 'departments'; st.addDept = true; render(); },
 
   /* users */
@@ -319,9 +384,9 @@ const A = {
   },
 
   /* activities */
-  toggleAddAct(){ st.addAct = !st.addAct; st.editAct = null; render(); },
-  editAct(d){ st.editAct = d.id; st.addAct = false; render(); },
-  cancelAct(){ st.editAct = null; st.addAct = false; render(); },
+  toggleAddAct(){ if(st.addAct){ st.addAct = false; resetActDraft(); } else { st.addAct = true; st.editAct = null; openActForm(null); } render(); },
+  editAct(d){ const a = actById(d.id); if(!a) return; st.editAct = d.id; st.addAct = false; openActForm(a); render(); },
+  cancelAct(){ st.editAct = null; st.addAct = false; resetActDraft(); render(); },
   toggleAct(d){
     const a = actById(d.id); if(!a) return;
     if(a.base){ const o = S.config.over[d.id] = S.config.over[d.id] || {}; o.enabled = !a.enabled; }
@@ -329,28 +394,51 @@ const A = {
     saveConfig(); audit(a.enabled ? 'Hid activity' : 'Showed activity', a.name); render();
   },
   saveAct(d){
-    const a = actById(d.id); if(!a) return;
-    const name = el('c_name').value.trim(), from = el('c_from').value.trim(), to = el('c_to').value.trim(), dept = el('c_dept').value;
-    if(!name || !from || !to){ flash('Name, start and drop-off locations are required.', true); render(); return; }
-    const lines = el('c_list') ? el('c_list').value.split('\n').map(s => s.trim()).filter(Boolean) : null;
-    const patch = { name, from, to, dept }; if(lines) patch.checklist = lines;
+    const a = actById(d.id); if(!a) return; const D = st.actDraft;
+    const name = D.name.trim(), from = D.from.trim(), to = D.to.trim();
+    if(!name || !from || !to){ st.formErr = 'Name, start and drop-off locations are required.'; render(); return; }
+    const fr = cleanFlow(st.flowDraft); if(fr.err){ st.formErr = fr.err; render(); return; }
+    const patch = { name, from, to, dept:D.dept, flow:fr.flow };
     if(a.base){ S.config.over[d.id] = Object.assign(S.config.over[d.id] || {}, patch); }
     else { Object.assign(S.config.custom.find(x => x.id === d.id), patch); }
-    saveConfig(); audit('Edited activity', name); st.editAct = null; flash('Activity saved.'); render();
+    saveConfig(); audit('Edited activity', name + ' (' + pl(fr.flow.length, 'step') + ')'); st.editAct = null; resetActDraft(); flash('Activity saved. Workers get the new steps within a few seconds.'); render();
   },
   saveNewAct(){
-    const name = el('c_name').value.trim(), from = el('c_from').value.trim(), to = el('c_to').value.trim();
-    if(!name || !from || !to){ flash('Name, start and drop-off locations are required.', true); render(); return; }
-    S.config.custom.push({ id:newId('x'), name, icon:el('c_icon').value.trim() || '📋', color:COLORS[el('c_color').value] || 'var(--instruments)',
-      dept:el('c_dept').value, from, to, verb:'Complete this task', checklist:el('c_list').value.split('\n').map(s => s.trim()).filter(Boolean), enabled:true });
-    saveConfig(); audit('Added activity', name); st.addAct = false; flash('Activity added.'); render();
+    const D = st.actDraft, name = D.name.trim(), from = D.from.trim(), to = D.to.trim();
+    if(!name || !from || !to){ st.formErr = 'Name, start and drop-off locations are required.'; render(); return; }
+    const fr = cleanFlow(st.flowDraft); if(fr.err){ st.formErr = fr.err; render(); return; }
+    S.config.custom.push({ id:newId('x'), name, icon:D.icon.trim() || '📋', color:COLORS[D.color] || 'var(--instruments)',
+      dept:D.dept, from, to, verb:'Complete this task', checklist:[], flow:fr.flow, enabled:true });
+    saveConfig(); audit('Added activity', name + ' (' + pl(fr.flow.length, 'step') + ')'); st.addAct = false; resetActDraft(); flash('Activity added.'); render();
   },
   delCustom(d){
     const c = S.config.custom.find(x => x.id === d.id); if(!c) return;
     if(!confirm('Delete the activity "' + c.name + '"? Past run records keep their history.')) return;
     S.config.custom = S.config.custom.filter(x => x.id !== d.id); saveConfig();
-    audit('Deleted activity', c.name); st.editAct = null; flash('Activity deleted.'); render();
+    audit('Deleted activity', c.name); st.editAct = null; resetActDraft(); flash('Activity deleted.'); render();
   },
+
+  /* step builder (changes stay in a draft until “Save activity”) */
+  stepAdd(d){ const s = newStep(d.id); st.flowDraft.push(s); st.editStep = s.id; st.formErr = ''; render(); },
+  stepEdit(d){ st.editStep = st.editStep === d.id ? null : d.id; render(); },
+  stepUp(d){ const i = st.flowDraft.findIndex(x => x.id === d.id); if(i > 0){ const f = st.flowDraft; [f[i-1], f[i]] = [f[i], f[i-1]]; } render(); },
+  stepDown(d){ const f = st.flowDraft, i = f.findIndex(x => x.id === d.id); if(i >= 0 && i < f.length - 1){ [f[i+1], f[i]] = [f[i], f[i+1]]; } render(); },
+  stepDup(d){ const f = st.flowDraft, i = f.findIndex(x => x.id === d.id); if(i < 0) return; const c = JSON.parse(JSON.stringify(f[i])); c.id = newId('s'); f.splice(i + 1, 0, c); st.editStep = c.id; render(); },
+  stepDel(d){ st.flowDraft = st.flowDraft.filter(x => x.id !== d.id); if(st.editStep === d.id) st.editStep = null; render(); },
+  stepReset(d){
+    if(!confirm('Replace the steps below with this activity’s standard steps? Your unsaved changes to the steps will be lost.')) return;
+    const f = standardFlow(st.editAct); if(f){ st.flowDraft = JSON.parse(JSON.stringify(f)); st.editStep = null; st.preview = null; } render();
+  },
+  prevOpen(){
+    const D = st.actDraft, r = cleanFlow(st.flowDraft);
+    if(r.err){ st.formErr = r.err; render(); return; }
+    st.formErr = ''; if(st.preview) st.preview.cancelled = true;
+    const base = st.editAct ? actById(st.editAct) : null;
+    st.preview = flowStart({ id:'preview', name:D.name.trim() || 'New activity', icon:base ? base.icon : (D.icon || '📋'), color:base ? base.color : (COLORS[D.color] || 'var(--instruments)'),
+      from:D.from.trim() || 'the start location', to:D.to.trim() || 'the drop-off location', flow:r.flow });
+    render();
+  },
+  prevClose(){ if(st.preview) st.preview.cancelled = true; st.preview = null; render(); },
 
   /* departments */
   toggleAddDept(){ st.addDept = !st.addDept; st.editDept = null; render(); },
@@ -417,21 +505,29 @@ const A = {
     S.logs.sort((x,y) => y.completedAt - x.completedAt);
     audit('Added manual run', u.name + ', ' + a.name + ', ' + fmtDuration(dur)); st.addLog = false; flash('Entry added.'); render();
   },
+  toggleLog(d){ st.openLog = st.openLog === d.id ? null : d.id; render(); },
+  async showPhoto(d){
+    try{ const p = await dbGetPhoto(d.id); if(p) st.photos[d.id] = p; else flash('That photo could not be found.', true); }
+    catch(e){ flash('Could not load the photo (' + (e.message || e) + ').', true); }
+    render();
+  },
   delLog(d){
     const l = S.logs.find(x => x.id === d.id); if(!l) return;
     if(!confirm('Delete this run (' + l.employee + ', ' + l.activity + ')? This cannot be undone.')) return;
+    const pids = (l.steps || []).map(v => v.photoId).filter(Boolean); if(pids.length) deletePhotos(pids);
     del('logs', l.id); audit('Deleted run', l.employee + ', ' + l.activity + ', ' + fmtDuration(l.durationMs)); flash('Run deleted.'); render();
   },
   clearLogs(){
     if(!S.logs.length){ flash('There are no runs to clear.', true); render(); return; }
     if(!confirm('Delete ALL ' + S.logs.length + ' run records? This cannot be undone. Export a CSV first if you need a copy.')) return;
-    const n = S.logs.length; clearTable('logs'); audit('Cleared all runs', n + ' records'); flash('All runs cleared.'); render();
+    const n = S.logs.length; if(S.logs.some(l => (l.steps || []).some(v => v.photoId))) track(dbClear('photos')); st.photos = {}; clearTable('logs'); audit('Cleared all runs', n + ' records'); flash('All runs cleared.'); render();
   },
   exportCsv(){
     const safe = v => { v = String(v); if(/^[=+\-@]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; };
-    const rows = [['Date','Time','Employee','Department','Activity','From','To','Duration (seconds)','Edited or manual']];
+    const rows = [['Date','Time','Employee','Department','Activity','From','To','Duration (seconds)','Edited or manual','Captured data']];
     S.logs.forEach(l => { const d = new Date(l.completedAt);
-      rows.push([d.toLocaleDateString(), d.toLocaleTimeString(), l.employee, l.department || '', l.activity, l.from, l.to, Math.round(l.durationMs/1000), l.edited ? 'edited' : (l.manual ? 'manual' : '')]); });
+      rows.push([d.toLocaleDateString(), d.toLocaleTimeString(), l.employee, l.department || '', l.activity, l.from, l.to, Math.round(l.durationMs/1000), l.edited ? 'edited' : (l.manual ? 'manual' : ''),
+      (l.steps || []).filter(v => v.value && v.type !== 'button' && v.type !== 'checklist' && !(v.type === 'scan' && !v.key) && v.value !== '(skipped)' && v.value !== 'Photo taken').map(v => (v.key || v.label) + ': ' + v.value).join(' | ')]); });
     const blob = new Blob([rows.map(r => r.map(safe).join(',')).join('\n')], { type:'text/csv' });
     const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'run-records.csv';
     document.body.appendChild(a); a.click(); a.remove();
@@ -443,9 +539,23 @@ const rootEl = el('root');
 rootEl.addEventListener('click', e => {
   const t = e.target.closest('[data-do]');
   if(!t || t.disabled) return;
-  const fn = A[t.dataset.do]; if(fn) fn(t.dataset, e);
+  const name = t.dataset.do;
+  if(/^fl[A-Z]/.test(name)){ flowDispatch(name, st.preview, t.dataset, prevCtx); return; }
+  const fn = A[name]; if(fn) fn(t.dataset, e);
 });
+/* Keep what is typed in the activity form and the step editor in the draft, without redrawing. */
+function onField(e){
+  const t = e.target, ds = t.dataset || {};
+  if(ds.ad && st.actDraft){ st.actDraft[ds.ad] = t.value; return; }
+  if(ds.sf){
+    const s = st.flowDraft.find(x => x.id === st.editStep); if(!s) return;
+    const k = fieldKind(s.type, ds.sf);
+    s[ds.sf] = k === 'bool' ? t.checked : k === 'list' ? t.value.split('\n') : t.value;
+  }
+}
 rootEl.addEventListener('change', e => {
+  onField(e);
+  if(e.target.id === 'fl_photo'){ flowOnFile(st.preview, e.target, prevCtx); return; }
   const t = e.target.closest('[data-change]'); if(!t) return;
   if(t.dataset.change === 'setRole'){
     const u = userById(t.dataset.id); if(!u || u.id === ME.id) return;
@@ -455,7 +565,7 @@ rootEl.addEventListener('change', e => {
     S.config.settings.minPin = parseInt(t.value, 10); saveConfig(); audit('Changed minimum PIN length', t.value + ' digits'); flash('Minimum PIN length saved.'); render();
   }
 });
-rootEl.addEventListener('input', e => { if(e.target.id === 'loginName') st.loginName = e.target.value; });
+rootEl.addEventListener('input', e => { if(e.target.id === 'loginName') st.loginName = e.target.value; onField(e); });
 rootEl.addEventListener('keydown', e => { if(e.key === 'Enter' && (e.target.id === 'loginPin' || e.target.id === 'loginName')) A.login(); });
 
 (async function start(){
