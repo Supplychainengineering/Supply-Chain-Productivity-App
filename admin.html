@@ -1,0 +1,476 @@
+<!DOCTYPE html>
+<html lang="en" class="admin">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
+<title>Supply Chain Productivity App · Admin</title>
+<link rel="preconnect" href="https://fonts.googleapis.com">
+<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link rel="stylesheet" href="styles.css">
+</head>
+<body class="admin">
+<div id="root"></div>
+<script src="config.js"></script>
+<script src="shared.js"></script>
+<script>
+/* admin.html — Administrators only */
+function sessionRoleOk(u){ return u.role === 'admin'; }
+function forceSignOut(){ ME = null; sessionSet('admin-user', null); clearEditing(); st.loginError = 'Your account was changed. Please sign in again.'; render(); }
+const st = {
+  screen:'login', section:null, loginName:'', loginError:'', busy:false,
+  editLog:null, addLog:false, editAct:null, addAct:false, addUser:false, editDept:null, addDept:false,
+};
+function clearEditing(){ st.editLog = null; st.addLog = false; st.editAct = null; st.addAct = false; st.addUser = false; st.editDept = null; st.addDept = false; }
+function isEditing(){ return st.editLog || st.addLog || st.editAct || st.addAct || st.addUser || st.editDept || st.addDept; }
+
+/* ---------- chrome ---------- */
+function loginView(){
+  return `
+    <div class="id-wrap">
+      <div class="brand" style="margin-bottom:28px;"><span class="brand-mark"></span>${esc(appName())} · Admin</div>
+      <h1>Administrator sign-in</h1>
+      <p>Manage users, activities, departments and settings for the whole app.</p>
+      <input type="text" id="loginName" placeholder="Name" value="${esc(st.loginName)}" autocomplete="off">
+      <input type="password" id="loginPin" inputmode="numeric" placeholder="PIN" style="margin-top:10px;" autocomplete="off">
+      ${st.loginError ? `<div class="err">${esc(st.loginError)}</div>` : ''}
+      <button class="primary-btn" data-do="login" ${st.busy ? 'disabled' : ''}>${st.busy ? 'Checking…' : 'Sign in'}</button>
+      ${!REMOTE ? `<div class="demo-box">Demo mode: sign in as <b>Admin</b> with PIN <b>9999</b>. Data stays in this browser only.</div>` : ''}
+      ${REMOTE && !S.users.length && !sync.error ? '<div class="err">No users exist yet. Run supabase-setup.sql first (it creates the first Admin).</div>' : ''}
+    </div>`;
+}
+function topbar(){
+  return `<div class="topbar">
+    <div class="brand"><span class="brand-mark"></span>${esc(appName().replace(/ App$/, ''))} · Admin</div>
+    <div class="badge-pill" data-do="logout" title="Sign out">👤 ${esc(ME.name)} ⏻</div>
+  </div>`;
+}
+function bottomNav(){
+  const items = [['overview','📊','Overview'], ['config','⚙️','Configuration']];
+  return `<div class="bottom-nav">${items.map(([s,ic,label]) =>
+    `<div class="nav-btn ${st.screen === s ? 'active' : ''}" data-do="nav" data-id="${s}"><span class="ic">${ic}</span>${label}</div>`).join('')}</div>`;
+}
+function cfgHeader(title){
+  return `<div class="task-header" style="margin-bottom:12px;"><button class="back-btn" data-do="cfgBack">←</button>
+    <div><div class="task-title">${title}</div><div class="task-sub">Configuration</div></div></div>`;
+}
+
+/* ---------- configuration hub ---------- */
+function pl(n, w){ return n + ' ' + w + (n === 1 ? '' : 's'); }
+function configHub(){
+  const us = S.users, acts = getActivities(), deps = getDepartments();
+  const cnt = r => us.filter(u => u.role === r).length;
+  const tile = (id, icon, title, stat, color) => `<div class="activity-card" data-do="cfgOpen" data-id="${id}">
+      <div class="stripe" style="background:${color}"></div><span class="icon">${icon}</span>
+      <div class="name">${title}</div><div class="desc">${stat}</div></div>`;
+  return `<div class="screen">
+    <div class="section-title" style="margin-bottom:6px;">Configuration${roleTag(ME)}</div>
+    <div class="mini" style="margin-bottom:12px;">Everything that controls how the app works is managed here. Changes reach every operator and supervisor within a few seconds${REMOTE ? '' : ' (demo mode: this device only)'}.</div>
+    ${flashHtml()}
+    <div class="activity-grid">
+      ${tile('users', '👥', 'Users', `${us.filter(u => u.active).length} active of ${us.length}<br>${pl(cnt('operator'), 'operator')} · ${pl(cnt('supervisor'), 'supervisor')} · ${pl(cnt('admin'), 'admin')}`, 'var(--calldown)')}
+      ${tile('activities', '🧩', 'Activities', `${acts.filter(a => a.enabled).length} of ${acts.length} enabled`, 'var(--casecart)')}
+      ${tile('departments', '🏢', 'Departments', `${deps.filter(d => d.enabled).length} active of ${deps.length}`, 'var(--instruments)')}
+      ${tile('settings', '⚙️', 'App settings', 'Name, work rules, PINs', 'var(--replenish)')}
+      ${tile('data', '🗂', 'Run data & audit', `${S.logs.length} records · ${S.audit.length} changes logged`, 'var(--expiry)')}
+    </div>
+    <div class="sec-title">Quick add</div>
+    <div class="btn-row" style="margin-top:0;"><button class="btn" data-do="quickUser">＋ New user</button><button class="btn" data-do="quickAct">＋ New activity</button><button class="btn" data-do="quickDept">＋ New department</button></div>
+  </div>`;
+}
+
+/* ----- users ----- */
+function userForm(){
+  return `<div class="panel" style="border-color:var(--instruments);">
+    <div class="sec-title" style="margin-top:0;">Add user</div>
+    <label class="f" style="margin-top:0;">Name</label><input type="text" id="u_name" placeholder="e.g. R. Johnson">
+    <label class="f">Role</label><select id="u_role"><option value="operator">Operator</option><option value="supervisor">Supervisor</option><option value="admin">Administrator</option></select>
+    <label class="f">PIN (${S.config.settings.minPin} to 8 digits)</label><input type="text" id="u_pin" inputmode="numeric" maxlength="8" placeholder="e.g. 482915">
+    <div class="btn-row"><button class="btn primary" data-do="saveNewUser">Create user</button><button class="btn" data-do="cancelUser">Cancel</button></div>
+  </div>`;
+}
+function usersSection(){
+  return `<div class="screen">${cfgHeader('Users')}
+    <div class="mini" style="margin-bottom:10px;">Users are created here by an administrator. There is no self sign-up. Operators and supervisors use the main app; administrators use this site.</div>
+    ${flashHtml()}
+    <div class="btn-row" style="margin-top:0; margin-bottom:12px;"><button class="btn primary" data-do="toggleAddUser">＋ Add user</button></div>
+    ${st.addUser ? userForm() : ''}
+    ${S.users.slice().sort((a,b) => a.name.localeCompare(b.name)).map(u => {
+      const self = u.id === ME.id;
+      return `<div class="panel" style="padding:11px 14px; ${u.active ? '' : 'opacity:.55;'}">
+        <div class="row"><div class="grow"><div style="font-weight:600; font-size:13.5px;">${esc(u.name)}${self ? ' <span class="mini">(you)</span>' : ''}${u.active ? '' : ' <span class="mini">(inactive)</span>'}</div>
+          <select data-change="setRole" data-id="${u.id}" style="margin-top:6px; padding:7px 10px; font-size:13px;" ${self ? 'disabled' : ''}>
+            ${Object.keys(ROLE_LABEL).map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${ROLE_LABEL[r]}</option>`).join('')}</select></div>
+          <div style="display:flex; flex-direction:column; gap:6px; align-items:flex-end;">
+            <button class="tog ${u.active ? 'on' : ''}" data-do="toggleUser" data-id="${u.id}" title="Active" ${self ? 'disabled style="opacity:.4"' : ''}></button>
+            <div style="display:flex; gap:6px;"><button class="btn sm" data-do="resetPin" data-id="${u.id}">Reset PIN</button>
+              ${self ? '' : `<button class="btn sm danger" data-do="delUser" data-id="${u.id}">Delete</button>`}</div></div></div>
+      </div>`;
+    }).join('')}
+  </div>`;
+}
+
+/* ----- activities ----- */
+function actForm(a){
+  const isNew = !a, isPO = a && a.poItems;
+  return `<div class="panel" style="border-color:var(--instruments);">
+    <div class="sec-title" style="margin-top:0;">${isNew ? 'Add activity' : 'Edit activity'}</div>
+    <label class="f" style="margin-top:0;">Name</label><input type="text" id="c_name" value="${isNew ? '' : esc(a.name)}" placeholder="e.g. Linen Cart Delivery">
+    ${isNew ? `<label class="f">Icon (emoji)</label><input type="text" id="c_icon" value="📋" maxlength="4">
+    <label class="f">Color</label><select id="c_color">${Object.keys(COLORS).map(k => `<option value="${k}">${k}</option>`).join('')}</select>` : ''}
+    <label class="f">Department</label><select id="c_dept">${deptOptions(isNew ? 'nursing' : a.dept)}</select>
+    <label class="f">Start location</label><input type="text" id="c_from" value="${isNew ? '' : esc(a.from)}" placeholder="e.g. Linen Room · B1">
+    <label class="f">Drop-off location</label><input type="text" id="c_to" value="${isNew ? '' : esc(a.to)}" placeholder="e.g. Core · OR Hallway">
+    ${isPO ? '<div class="mini" style="margin-top:12px;">The item list for this activity comes from the scanned purchase order.</div>'
+      : `<label class="f">Checklist (one item per line)</label><textarea id="c_list" placeholder="One checklist item per line">${isNew ? '' : esc((a.checklist || []).join('\n'))}</textarea>`}
+    <div class="btn-row"><button class="btn primary" data-do="${isNew ? 'saveNewAct' : 'saveAct'}" data-id="${isNew ? '' : a.id}">Save</button>
+      <button class="btn" data-do="cancelAct">Cancel</button>
+      ${!isNew && !a.base ? `<button class="btn danger" data-do="delCustom" data-id="${a.id}">Delete activity</button>` : ''}</div>
+  </div>`;
+}
+function activitiesSection(){
+  const acts = getActivities();
+  return `<div class="screen">${cfgHeader('Activities')}
+    <div class="mini" style="margin-bottom:10px;">Choose which activities operators see, where they appear, and what each checklist says. The switch hides an activity without deleting it.</div>
+    ${flashHtml()}
+    <div class="btn-row" style="margin-top:0; margin-bottom:12px;"><button class="btn primary" data-do="toggleAddAct">＋ Add activity</button></div>
+    ${st.addAct ? actForm(null) : ''}
+    ${getDepartments().map(d => {
+      const g = acts.filter(a => a.dept === d.id);
+      return `<div class="mini" style="margin:14px 0 6px; text-transform:uppercase; letter-spacing:.8px;">${esc(d.icon)} ${esc(d.name)}${d.enabled ? '' : ' (hidden)'}</div>` +
+        (g.length ? g.map(a => st.editAct === a.id ? actForm(a) : `
+          <div class="panel" style="padding:11px 14px; ${a.enabled ? '' : 'opacity:.55;'}">
+            <div class="row"><span style="font-size:20px;">${a.icon}</span>
+              <div class="grow"><div style="font-weight:600; font-size:13.5px;">${esc(a.name)}${a.base ? '' : '<span class="tag-edited" style="color:var(--instruments); border-color:var(--line);">custom</span>'}</div>
+                <div class="mini">${esc(a.desc)}</div></div>
+              <button class="btn sm" data-do="editAct" data-id="${a.id}">Edit</button>
+              <button class="tog ${a.enabled ? 'on' : ''}" data-do="toggleAct" data-id="${a.id}" title="Show or hide for operators"></button></div>
+          </div>`).join('') : '<div class="mini" style="padding:2px 0 6px;">No activities yet.</div>');
+    }).join('')}
+  </div>`;
+}
+
+/* ----- departments ----- */
+function deptForm(d){
+  const isNew = !d;
+  return `<div class="panel" style="border-color:var(--instruments);">
+    <div class="sec-title" style="margin-top:0;">${isNew ? 'Add department' : 'Edit department'}</div>
+    <label class="f" style="margin-top:0;">Name</label><input type="text" id="d_name" value="${isNew ? '' : esc(d.name)}" placeholder="e.g. Pharmacy">
+    <label class="f">Icon (emoji)</label><input type="text" id="d_icon" value="${isNew ? '🏢' : esc(d.icon)}" maxlength="4">
+    ${isNew ? `<label class="f">Color</label><select id="d_color">${Object.keys(COLORS).map(k => `<option value="${k}">${k}</option>`).join('')}</select>` : ''}
+    <label class="f">Description</label><input type="text" id="d_desc" value="${isNew ? '' : esc(d.desc || '')}" placeholder="Short description shown to staff">
+    <div class="btn-row"><button class="btn primary" data-do="${isNew ? 'saveNewDept' : 'saveDept'}" data-id="${isNew ? '' : d.id}">Save</button>
+      <button class="btn" data-do="cancelDept">Cancel</button>
+      ${!isNew && !d.base ? `<button class="btn danger" data-do="delDept" data-id="${d.id}">Delete</button>` : ''}</div>
+  </div>`;
+}
+function departmentsSection(){
+  const acts = getActivities();
+  return `<div class="screen">${cfgHeader('Departments')}
+    <div class="mini" style="margin-bottom:10px;">Staff pick their department after signing in. Hide a department to remove it from that list, or add your own.</div>
+    ${flashHtml()}
+    <div class="btn-row" style="margin-top:0; margin-bottom:12px;"><button class="btn primary" data-do="toggleAddDept">＋ Add department</button></div>
+    ${st.addDept ? deptForm(null) : ''}
+    ${getDepartments().map(d => st.editDept === d.id ? deptForm(d) : `
+      <div class="panel" style="padding:11px 14px; ${d.enabled ? '' : 'opacity:.55;'}">
+        <div class="row"><span style="font-size:22px;">${esc(d.icon)}</span>
+          <div class="grow"><div style="font-weight:600; font-size:13.5px;">${esc(d.name)}${d.base ? '' : '<span class="tag-edited" style="color:var(--instruments); border-color:var(--line);">custom</span>'}</div>
+            <div class="mini">${esc(d.desc || '')} · ${acts.filter(a => a.dept === d.id).length} activities</div></div>
+          <button class="btn sm" data-do="editDept" data-id="${d.id}">Edit</button>
+          <button class="tog ${d.enabled ? 'on' : ''}" data-do="toggleDept" data-id="${d.id}" title="Show or hide"></button></div>
+      </div>`).join('')}
+  </div>`;
+}
+
+/* ----- app settings ----- */
+function settingsSection(){
+  const s = S.config.settings;
+  return `<div class="screen">${cfgHeader('App settings')}${flashHtml()}
+    <div class="panel"><label class="f" style="margin-top:0;">App name</label>
+      <input type="text" id="s_name" value="${esc(s.appName)}" maxlength="40">
+      <div class="btn-row"><button class="btn primary" data-do="saveAppName">Save name</button></div></div>
+    <div class="panel"><div class="row"><div class="grow"><div style="font-weight:600; font-size:14px;">Operators can start work on their own</div>
+      <div class="mini">Turn this off to make operators work only from tasks a supervisor assigns.</div></div>
+      <button class="tog ${s.allowSelfStart ? 'on' : ''}" data-do="toggleSelfStart"></button></div></div>
+    <div class="panel"><label class="f" style="margin-top:0;">Minimum PIN length</label>
+      <select data-change="setMinPin">${[4,5,6,7,8].map(n => `<option value="${n}" ${s.minPin === n ? 'selected' : ''}>${n} digits</option>`).join('')}</select>
+      <div class="mini" style="margin-top:8px;">Applies to new PINs and PIN resets. Existing PINs keep working.</div></div>
+  </div>`;
+}
+
+/* ----- run data & audit ----- */
+function logForm(l){
+  const isNew = !l;
+  const when = isNew ? Date.now() : l.completedAt;
+  const mins = isNew ? 5 : Math.round(l.durationMs/600)/100;
+  const cur = isNew ? null : getActivities().find(a => a.name === l.activity);
+  return `<div class="panel" style="border-color:var(--instruments);">
+    <div class="sec-title" style="margin-top:0;">${isNew ? 'Add manual entry' : 'Edit run'}</div>
+    <label class="f" style="margin-top:0;">Employee</label>
+    <select id="e_emp">${S.users.map(u => `<option value="${u.id}" ${!isNew && u.name === l.employee ? 'selected' : ''}>${esc(u.name)}</option>`).join('')}</select>
+    <label class="f">Activity</label><select id="e_act">${actOptions(cur ? cur.id : '', false)}</select>
+    <label class="f">Duration (minutes)</label><input type="number" id="e_min" min="0" step="0.1" value="${mins}">
+    <label class="f">Completed at</label><input type="datetime-local" id="e_when" value="${toLocalInput(when)}">
+    <div class="btn-row"><button class="btn primary" data-do="${isNew ? 'saveNewLog' : 'saveLog'}" data-id="${isNew ? '' : l.id}">Save</button>
+      <button class="btn" data-do="cancelLog">Cancel</button></div>
+  </div>`;
+}
+function dataSection(){
+  const rows = S.logs.slice(0, 50);
+  return `<div class="screen">${cfgHeader('Run data & audit')}
+    <div class="mini" style="margin-bottom:10px;">Correct, add or remove run records. Every change is written to the audit log below.</div>
+    ${flashHtml()}
+    <div class="btn-row" style="margin-top:0; margin-bottom:12px;">
+      <button class="btn" data-do="toggleAddLog">＋ Add manual entry</button>
+      <button class="btn" data-do="exportCsv">⬇ Export CSV</button>
+      <button class="btn danger" data-do="clearLogs">Clear all runs</button>
+    </div>
+    ${st.addLog ? logForm(null) : ''}
+    <div class="sec-title" style="margin-top:8px;">Run records <span class="chip">${S.logs.length}</span></div>
+    ${rows.length ? rows.map(l => st.editLog === l.id ? logForm(l) : `
+      <div class="panel" style="padding:11px 14px;">
+        <div class="row">
+          <div class="log-dot" style="background:${l.color}"></div>
+          <div class="grow"><div style="font-weight:600; font-size:13.5px;">${esc(l.employee)}${l.edited ? '<span class="tag-edited">edited</span>' : ''}${l.manual ? '<span class="tag-edited">manual</span>' : ''}</div>
+            <div class="mini">${l.department ? esc(l.department) + ' · ' : ''}${esc(l.activity)}<br>${fmtDuration(l.durationMs)} · ${fmtDateTime(l.completedAt)}</div></div>
+          <div style="display:flex; gap:6px;"><button class="btn sm" data-do="editLog" data-id="${l.id}">Edit</button>
+            <button class="btn sm danger" data-do="delLog" data-id="${l.id}">Delete</button></div>
+        </div></div>`).join('') : '<div class="empty-log">No run records yet.</div>'}
+    ${S.logs.length > 50 ? `<div class="mini">Showing the latest 50 of ${S.logs.length}. Export CSV for everything.</div>` : ''}
+    <div class="sec-title">Audit log</div>
+    <div class="panel">${S.audit.length ? S.audit.slice(0, 25).map(a =>
+      `<div class="audit-item"><b>${esc(a.action)}</b>${a.detail ? ' — ' + esc(a.detail) : ''}<br>${esc(a.by)} · ${fmtDateTime(a.at)}</div>`).join('')
+      : '<div class="mini">No changes recorded yet.</div>'}</div>
+  </div>`;
+}
+function configView(){
+  switch(st.section){
+    case 'users': return usersSection();
+    case 'activities': return activitiesSection();
+    case 'departments': return departmentsSection();
+    case 'settings': return settingsSection();
+    case 'data': return dataSection();
+    default: return configHub();
+  }
+}
+
+/* ---------- render ---------- */
+let booted = false, lastKey = null;
+function render(){
+  const root = el('root');
+  document.title = appName() + ' · Admin';
+  if(!booted){ root.innerHTML = '<div class="loading">Loading…</div>'; return; }
+  const y = window.scrollY, key = st.screen + '/' + st.section, same = lastKey === key;
+  let html;
+  if(!ME){ html = loginView(); }
+  else {
+    html = topbar() + (st.screen === 'overview' ? dashboardView(false) : configView()) + bottomNav();
+  }
+  root.innerHTML = syncBanner() + html;
+  lastKey = key;
+  window.scrollTo(0, same ? y : 0);
+}
+
+/* ---------- actions ---------- */
+const A = {
+  async login(){
+    const name = el('loginName').value, pin = el('loginPin').value;
+    st.loginName = name; st.busy = true; st.loginError = ''; render();
+    const r = await checkLogin(name, pin, ['admin'], 'This site is for administrators. Operators and supervisors use the main app.');
+    st.busy = false;
+    if(r.err){ st.loginError = r.err; render(); return; }
+    ME = r.user; sessionSet('admin-user', ME.id); st.screen = 'overview'; st.section = null; render();
+  },
+  logout(){ ME = null; sessionSet('admin-user', null); st.loginName = ''; st.loginError = ''; clearEditing(); render(); },
+  nav(d){ clearEditing(); st.screen = d.id; st.section = null; render(); },
+  cfgOpen(d){ clearEditing(); st.section = d.id; render(); },
+  cfgBack(){ clearEditing(); st.section = null; render(); },
+  quickUser(){ clearEditing(); st.section = 'users'; st.addUser = true; render(); },
+  quickAct(){ clearEditing(); st.section = 'activities'; st.addAct = true; render(); },
+  quickDept(){ clearEditing(); st.section = 'departments'; st.addDept = true; render(); },
+
+  /* users */
+  toggleAddUser(){ st.addUser = !st.addUser; render(); },
+  cancelUser(){ st.addUser = false; render(); },
+  async saveNewUser(){
+    const name = el('u_name').value.trim(), role = el('u_role').value, pin = el('u_pin').value.trim();
+    if(!name){ flash('Enter a name.', true); render(); return; }
+    if(!pinOk(pin)){ flash(pinMsg(), true); render(); return; }
+    if(S.users.some(u => u.name.toLowerCase() === name.toLowerCase())){ flash('That name is already in use.', true); render(); return; }
+    const u = { id:newId('u'), name, role, active:true, pinHash:await hashPin(name, pin) };
+    put('users', u); audit('Created user', name + ' (' + ROLE_LABEL[role] + ')');
+    st.addUser = false; flash('User “' + name + '” created. They can sign in now.'); render();
+  },
+  toggleUser(d){
+    const u = userById(d.id); if(!u || u.id === ME.id) return;
+    u.active = !u.active; put('users', u); audit(u.active ? 'Activated user' : 'Deactivated user', u.name); render();
+  },
+  async resetPin(d){
+    const u = userById(d.id); if(!u) return;
+    const p = prompt('New PIN for ' + u.name + ' (' + S.config.settings.minPin + ' to 8 digits):');
+    if(p === null) return;
+    if(!pinOk(p.trim())){ flash(pinMsg(), true); render(); return; }
+    u.pinHash = await hashPin(u.name, p.trim()); put('users', u); audit('Reset PIN', u.name);
+    flash('PIN updated for ' + u.name + '.'); render();
+  },
+  delUser(d){
+    const u = userById(d.id); if(!u || u.id === ME.id) return;
+    if(!confirm('Delete user ' + u.name + '? Their past run records stay in the data.')) return;
+    del('users', u.id); audit('Deleted user', u.name); render();
+  },
+
+  /* activities */
+  toggleAddAct(){ st.addAct = !st.addAct; st.editAct = null; render(); },
+  editAct(d){ st.editAct = d.id; st.addAct = false; render(); },
+  cancelAct(){ st.editAct = null; st.addAct = false; render(); },
+  toggleAct(d){
+    const a = actById(d.id); if(!a) return;
+    if(a.base){ const o = S.config.over[d.id] = S.config.over[d.id] || {}; o.enabled = !a.enabled; }
+    else { S.config.custom.find(x => x.id === d.id).enabled = !a.enabled; }
+    saveConfig(); audit(a.enabled ? 'Hid activity' : 'Showed activity', a.name); render();
+  },
+  saveAct(d){
+    const a = actById(d.id); if(!a) return;
+    const name = el('c_name').value.trim(), from = el('c_from').value.trim(), to = el('c_to').value.trim(), dept = el('c_dept').value;
+    if(!name || !from || !to){ flash('Name, start and drop-off locations are required.', true); render(); return; }
+    const lines = el('c_list') ? el('c_list').value.split('\n').map(s => s.trim()).filter(Boolean) : null;
+    const patch = { name, from, to, dept }; if(lines) patch.checklist = lines;
+    if(a.base){ S.config.over[d.id] = Object.assign(S.config.over[d.id] || {}, patch); }
+    else { Object.assign(S.config.custom.find(x => x.id === d.id), patch); }
+    saveConfig(); audit('Edited activity', name); st.editAct = null; flash('Activity saved.'); render();
+  },
+  saveNewAct(){
+    const name = el('c_name').value.trim(), from = el('c_from').value.trim(), to = el('c_to').value.trim();
+    if(!name || !from || !to){ flash('Name, start and drop-off locations are required.', true); render(); return; }
+    S.config.custom.push({ id:newId('x'), name, icon:el('c_icon').value.trim() || '📋', color:COLORS[el('c_color').value] || 'var(--instruments)',
+      dept:el('c_dept').value, from, to, verb:'Complete this task', checklist:el('c_list').value.split('\n').map(s => s.trim()).filter(Boolean), enabled:true });
+    saveConfig(); audit('Added activity', name); st.addAct = false; flash('Activity added.'); render();
+  },
+  delCustom(d){
+    const c = S.config.custom.find(x => x.id === d.id); if(!c) return;
+    if(!confirm('Delete the activity "' + c.name + '"? Past run records keep their history.')) return;
+    S.config.custom = S.config.custom.filter(x => x.id !== d.id); saveConfig();
+    audit('Deleted activity', c.name); st.editAct = null; flash('Activity deleted.'); render();
+  },
+
+  /* departments */
+  toggleAddDept(){ st.addDept = !st.addDept; st.editDept = null; render(); },
+  editDept(d){ st.editDept = d.id; st.addDept = false; render(); },
+  cancelDept(){ st.editDept = null; st.addDept = false; render(); },
+  toggleDept(d){
+    const x = deptById(d.id); if(!x) return;
+    if(x.base){ const o = S.config.depts[d.id] = S.config.depts[d.id] || {}; o.enabled = !x.enabled; }
+    else { S.config.customDepts.find(y => y.id === d.id).enabled = !x.enabled; }
+    saveConfig(); audit(x.enabled ? 'Hid department' : 'Showed department', x.name); render();
+  },
+  saveDept(d){
+    const x = deptById(d.id); if(!x) return;
+    const name = el('d_name').value.trim(); if(!name){ flash('Enter a department name.', true); render(); return; }
+    const patch = { name, icon:el('d_icon').value.trim() || '🏢', desc:el('d_desc').value.trim() };
+    if(x.base){ S.config.depts[d.id] = Object.assign(S.config.depts[d.id] || {}, patch); }
+    else { Object.assign(S.config.customDepts.find(y => y.id === d.id), patch); }
+    saveConfig(); audit('Edited department', name); st.editDept = null; flash('Department saved.'); render();
+  },
+  saveNewDept(){
+    const name = el('d_name').value.trim(); if(!name){ flash('Enter a department name.', true); render(); return; }
+    S.config.customDepts.push({ id:newId('d'), name, icon:el('d_icon').value.trim() || '🏢', color:COLORS[el('d_color').value] || 'var(--instruments)', desc:el('d_desc').value.trim(), enabled:true });
+    saveConfig(); audit('Added department', name); st.addDept = false; flash('Department added.'); render();
+  },
+  delDept(d){
+    const x = S.config.customDepts.find(y => y.id === d.id); if(!x) return;
+    if(getActivities().some(a => a.dept === d.id)){ flash('Move or delete this department’s activities first.', true); render(); return; }
+    if(!confirm('Delete the department "' + x.name + '"?')) return;
+    S.config.customDepts = S.config.customDepts.filter(y => y.id !== d.id); saveConfig();
+    audit('Deleted department', x.name); st.editDept = null; flash('Department deleted.'); render();
+  },
+
+  /* app settings */
+  saveAppName(){
+    const n = el('s_name').value.trim(); if(!n){ flash('Enter an app name.', true); render(); return; }
+    S.config.settings.appName = n; saveConfig(); audit('Renamed app', n); flash('App name saved.'); render();
+  },
+  toggleSelfStart(){
+    const s = S.config.settings; s.allowSelfStart = !s.allowSelfStart; saveConfig();
+    audit('Changed work rule', s.allowSelfStart ? 'Operators can start work on their own' : 'Operators work only from assigned tasks'); render();
+  },
+
+  /* run data */
+  toggleAddLog(){ st.addLog = !st.addLog; st.editLog = null; render(); },
+  editLog(d){ st.editLog = d.id; st.addLog = false; render(); },
+  cancelLog(){ st.editLog = null; st.addLog = false; render(); },
+  saveLog(d){
+    const l = S.logs.find(x => x.id === d.id); if(!l) return;
+    const u = userById(el('e_emp').value), a = actById(el('e_act').value), mins = parseFloat(el('e_min').value), when = new Date(el('e_when').value).getTime();
+    if(!u || !a || isNaN(mins) || mins < 0 || isNaN(when)){ flash('Check the employee, activity, minutes and time.', true); render(); return; }
+    const before = l.employee + ', ' + l.activity + ', ' + fmtDuration(l.durationMs), dept = deptById(a.dept);
+    Object.assign(l, { employee:u.name, userId:u.id, activity:a.name, color:a.color, department:dept ? dept.name : l.department,
+      from:a.from, to:a.to, durationMs:Math.round(mins*60000), completedAt:when, edited:true });
+    l.startedAt = l.completedAt - l.durationMs;
+    put('logs', l); audit('Edited run', 'was: ' + before + ' → now: ' + l.employee + ', ' + l.activity + ', ' + fmtDuration(l.durationMs));
+    st.editLog = null; flash('Run updated.'); render();
+  },
+  saveNewLog(){
+    const u = userById(el('e_emp').value), a = actById(el('e_act').value), mins = parseFloat(el('e_min').value), when = new Date(el('e_when').value).getTime();
+    if(!u || !a || isNaN(mins) || mins < 0 || isNaN(when)){ flash('Check the employee, activity, minutes and time.', true); render(); return; }
+    const dept = deptById(a.dept), dur = Math.round(mins*60000);
+    put('logs', { id:newId('l'), employee:u.name, userId:u.id, department:dept ? dept.name : '', activity:a.name, color:a.color,
+      from:a.from, to:a.to, startedAt:when - dur, completedAt:when, durationMs:dur, manual:true });
+    S.logs.sort((x,y) => y.completedAt - x.completedAt);
+    audit('Added manual run', u.name + ', ' + a.name + ', ' + fmtDuration(dur)); st.addLog = false; flash('Entry added.'); render();
+  },
+  delLog(d){
+    const l = S.logs.find(x => x.id === d.id); if(!l) return;
+    if(!confirm('Delete this run (' + l.employee + ', ' + l.activity + ')? This cannot be undone.')) return;
+    del('logs', l.id); audit('Deleted run', l.employee + ', ' + l.activity + ', ' + fmtDuration(l.durationMs)); flash('Run deleted.'); render();
+  },
+  clearLogs(){
+    if(!S.logs.length){ flash('There are no runs to clear.', true); render(); return; }
+    if(!confirm('Delete ALL ' + S.logs.length + ' run records? This cannot be undone. Export a CSV first if you need a copy.')) return;
+    const n = S.logs.length; clearTable('logs'); audit('Cleared all runs', n + ' records'); flash('All runs cleared.'); render();
+  },
+  exportCsv(){
+    const safe = v => { v = String(v); if(/^[=+\-@]/.test(v)) v = "'" + v; return '"' + v.replace(/"/g, '""') + '"'; };
+    const rows = [['Date','Time','Employee','Department','Activity','From','To','Duration (seconds)','Edited or manual']];
+    S.logs.forEach(l => { const d = new Date(l.completedAt);
+      rows.push([d.toLocaleDateString(), d.toLocaleTimeString(), l.employee, l.department || '', l.activity, l.from, l.to, Math.round(l.durationMs/1000), l.edited ? 'edited' : (l.manual ? 'manual' : '')]); });
+    const blob = new Blob([rows.map(r => r.map(safe).join(',')).join('\n')], { type:'text/csv' });
+    const a = document.createElement('a'); a.href = URL.createObjectURL(blob); a.download = 'run-records.csv';
+    document.body.appendChild(a); a.click(); a.remove();
+    audit('Exported CSV', S.logs.length + ' records'); render();
+  },
+};
+
+const rootEl = el('root');
+rootEl.addEventListener('click', e => {
+  const t = e.target.closest('[data-do]');
+  if(!t || t.disabled) return;
+  const fn = A[t.dataset.do]; if(fn) fn(t.dataset, e);
+});
+rootEl.addEventListener('change', e => {
+  const t = e.target.closest('[data-change]'); if(!t) return;
+  if(t.dataset.change === 'setRole'){
+    const u = userById(t.dataset.id); if(!u || u.id === ME.id) return;
+    const old = u.role; u.role = t.value; put('users', u);
+    audit('Changed role', u.name + ': ' + ROLE_LABEL[old] + ' → ' + ROLE_LABEL[u.role]); render();
+  } else if(t.dataset.change === 'setMinPin'){
+    S.config.settings.minPin = parseInt(t.value, 10); saveConfig(); audit('Changed minimum PIN length', t.value + ' digits'); flash('Minimum PIN length saved.'); render();
+  }
+});
+rootEl.addEventListener('input', e => { if(e.target.id === 'loginName') st.loginName = e.target.value; });
+rootEl.addEventListener('keydown', e => { if(e.key === 'Enter' && (e.target.id === 'loginPin' || e.target.id === 'loginName')) A.login(); });
+
+(async function start(){
+  render();
+  await boot();
+  const sid = sessionGet('admin-user');
+  const u = sid && S.users.find(x => x.id === sid && x.active && x.role === 'admin');
+  if(u){ ME = u; st.screen = 'overview'; }
+  booted = true; render();
+  startPolling(() => {
+    if(!ME || isEditing()) return false;
+    const ae = document.activeElement;
+    return !(ae && /^(INPUT|SELECT|TEXTAREA)$/.test(ae.tagName));
+  });
+})();
+</script>
+</body>
+</html>
