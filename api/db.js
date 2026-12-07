@@ -85,11 +85,27 @@ function createHandler(query){
   };
 }
 
+/* Finds the database address. Vercel's Neon integration normally calls it DATABASE_URL,
+   but a prefix can be added when connecting (e.g. STORAGE_DATABASE_URL), so look for any
+   setting that holds a postgres address. */
+function dbUrl(env){
+  env = env || process.env;
+  if(env.DATABASE_URL) return env.DATABASE_URL;
+  if(env.POSTGRES_URL) return env.POSTGRES_URL;
+  const keys = Object.keys(env).filter(k => /^postgres(ql)?:\/\//.test(env[k] || ''));
+  const pick = keys.find(k => /URL$/.test(k) && !/NON_POOLING|UNPOOLED/.test(k)) || keys[0];
+  return pick ? env[pick] : null;
+}
+
 let handler;
 module.exports = function(req, res){
   if(!handler){
-    const url = process.env.DATABASE_URL || process.env.POSTGRES_URL;
-    if(!url){ res.statusCode = 500; res.setHeader('Content-Type', 'application/json'); return res.end(JSON.stringify({ error:'No database is connected yet. In Vercel, open Storage and connect a Neon database, then redeploy.' })); }
+    const url = dbUrl();
+    if(!url){
+      const seen = Object.keys(process.env).filter(k => /DATABASE|POSTGRES|NEON|STORAGE|PG/i.test(k)).join(', ') || 'none';
+      res.statusCode = 500; res.setHeader('Content-Type', 'application/json');
+      return res.end(JSON.stringify({ error:'No database is connected yet. In Vercel, open Storage, connect a Neon database to this project, then redeploy. Database settings this app can see: ' + seen + '.' }));
+    }
     const { neon } = require('@neondatabase/serverless');
     const sql = neon(url);
     handler = createHandler((text, params) => sql.query(text, params || []).then(rows => ({ rows })));
@@ -97,3 +113,4 @@ module.exports = function(req, res){
   return handler(req, res);
 };
 module.exports.createHandler = createHandler;
+module.exports.dbUrl = dbUrl;
