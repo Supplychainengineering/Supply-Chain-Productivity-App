@@ -1,15 +1,14 @@
 /* =====================================================================
-   config.js — connects the app to your shared database (Supabase).
+   config.js — tells the pages where the shared database lives.
 
-   1. Create a free project at supabase.com
-   2. Run supabase-setup.sql in the project's SQL Editor
-   3. Paste your Project URL and anon public key below
-      (Supabase dashboard → Project Settings → API)
+   VERCEL + NEON (this folder's setup): leave API as "/api/db".
+   The server function api/db.js talks to the database, so no keys go here.
 
-   Leave both blank to run in DEMO MODE: the app still works, but data is
-   stored only in each browser, so changes do NOT sync between devices.
+   DEMO MODE (no server): set API to "" and leave the Supabase fields blank.
+   The app still works, but each browser keeps its own data.
    ===================================================================== */
 window.SCP_CONFIG = {
-  SUPABASE_URL: "",       // e.g. "https://abcdxyzcompany.supabase.co"
-  SUPABASE_ANON_KEY: ""   // the long "anon public" key
+  API: "/api/db",
+  SUPABASE_URL: "",       // only used if API is blank
+  SUPABASE_ANON_KEY: ""
 };

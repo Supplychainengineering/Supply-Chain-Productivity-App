@@ -1,36 +1,45 @@
-# Supply Chain Productivity App
+# Supply Chain Productivity App — Vercel + Neon version (MVP demo)
 
-Two web pages that share one database:
+Static pages plus one small server function that stores data in a free Neon Postgres database.
 
-| File | Who uses it | What it does |
+| File | What it is |
+|---|---|
+| `index.html` | Operators and supervisors |
+| `admin.html` | Administrators (users, activities and steps, departments, settings, run data) |
+| `shared.js`, `styles.css` | Shared code and look |
+| `config.js` | Points the pages at the server function (`/api/db`). No keys needed. |
+| `api/db.js` | The server function. Talks to the database; the database address never reaches the browser. |
+| `package.json` | Tells Vercel to install the Neon database driver |
+
+## Deploy (about 10 minutes, all in the browser)
+
+1. **Put the files in your GitHub repo.** Upload everything in this folder, keeping the `api` folder (drag the whole folder in, or use *Add file > Create new file*, type `api/db.js` as the name and paste the contents). Replace the old files.
+2. **Create the Vercel project.** Go to vercel.com, sign in with GitHub, click *Add New > Project*, pick your repo, leave every setting as it is, and click *Deploy*. The pages load, but the app can't save anything yet.
+3. **Add the database.** In the Vercel project, open the *Storage* tab, choose *Neon* (or *Create Database > Neon*), pick the **free** plan, and connect it to this project. Vercel adds the `DATABASE_URL` setting for you.
+4. **Redeploy once.** *Deployments*, click the three dots on the latest one, then *Redeploy*. This lets the app see the new database setting.
+5. **Open your Vercel link.** Staff use the main link. Administrators open the same link followed by `/admin.html`.
+
+On the first request the function creates the tables and adds four demo accounts. The login screen's *Show demo accounts* link lists them.
+
+| Name | Role | PIN |
 |---|---|---|
-| `index.html` | Operators and supervisors | Do and assign work, see stats |
-| `admin.html` | Administrators | Create users, set up activities and departments, change app settings, correct run data |
-| `shared.js`, `styles.css` | (both pages) | Shared code and look |
-| `config.js` | You edit this once | Connects both pages to your database |
-| `supabase-setup.sql` | You run this once | Creates the database tables and the first Admin |
+| Admin | Administrator | 9999 |
+| J. Alvarez | Operator | 1111 |
+| M. Chen | Operator | 2222 |
+| S. Patel | Supervisor | 5678 |
 
-Changes an administrator makes on `admin.html` reach everyone using `index.html` within about five seconds, with no reload.
+## Optional settings (Vercel > Settings > Environment Variables, then redeploy)
 
-## Building activities from steps
+- `ADMIN_PIN`: the first Admin's PIN instead of 9999. Only applies when the database is first created.
+- `SEED_DEMO_USERS`: set to `0` to create only the Admin and no demo people.
 
-On `admin.html`, open *Configuration*, then *Activities*, then *Edit* on any activity (or *Add activity*). Under **Steps**, pick from the step pool and use the arrows to set the order. Available steps: press a button, scan QR / barcode, type text, type a number, take a photo, choose an option, checklist. Use *Preview as a worker* to try the flow before saving. Run records keep every step's answer and how long it took; photos are stored in their own table and open from *Run data & audit*.
+## Starting over
 
-## One-time setup
+In the Neon dashboard, open the SQL editor and run `drop table users, logs, assignments, audit, settings, photos;`. The next request recreates everything with fresh demo data.
 
-1. **Create the database.** Sign up at supabase.com (free), choose *New project*, and wait for it to finish starting.
-2. **Run the setup script.** In the project, open *SQL Editor*, then *New query*. Open `supabase-setup.sql` (safe to run again later; it now also creates a `photos` table), change `482915` to the PIN you want for the first administrator, paste the whole file into the editor, and click *Run*.
-3. **Copy your connection details.** Go to *Project Settings*, then *API*. Copy the *Project URL* and the *anon public* key.
-4. **Paste them into `config.js`** (between the quotation marks) and save the file.
-5. **Upload every file** in this folder to your GitHub repository (*Add file*, *Upload files*, *Commit changes*). The repository root must contain `index.html`, `admin.html`, `shared.js`, `styles.css` and `config.js`.
-6. **Open `admin.html`** on your site, for example `https://YOUR-NAME.github.io/Supply-Chain-Productivity-App/admin.html`. Sign in as `Admin` with the PIN you chose, open *Configuration*, then *Users*, and create your people.
-7. Staff open `index.html` (the main link) and sign in with the name and PIN you gave them.
+## Read this before showing it around
 
-If `config.js` is left blank, the app runs in **demo mode**: it works, but each browser keeps its own data and nothing syncs between devices.
-
-## Read this before using real employee data
-
-- The access rules in `supabase-setup.sql` are for a **pilot**. Anyone who has the site address and technical knowledge could read or change the data, because people sign in with this app's own name and PIN screen rather than with Supabase accounts.
-- PINs are stored as one-way hashes, not as readable PINs. Four-digit PINs can still be guessed, so use six or more (Configuration, then App settings, then Minimum PIN length).
-- Before real staff data goes in, add proper authentication and row-level security, and ask your IT and compliance team to review it.
-- Do not store patient information in this app.
+- **This is demo-grade.** Anyone with the link can use the server function, and PINs are checked in the browser. Use made-up data only. Real use needs server-side sign-in and permissions in `api/db.js`.
+- **Vercel's free Hobby plan is for non-commercial personal use.** A demo is probably fine, but check with your IT team before anything beyond that.
+- **Scanning is simulated.** The scan button records a scan; there is no camera scanning yet.
+- The first request after a quiet period can take a few seconds while the free database wakes up.

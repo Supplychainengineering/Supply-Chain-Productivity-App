@@ -1,0 +1,9 @@
+{
+  "name": "supply-chain-productivity-app",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Static pages plus one serverless function (api/db.js) that stores data in Neon Postgres.",
+  "dependencies": {
+    "@neondatabase/serverless": "^1.2.2"
+  }
+}

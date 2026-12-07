@@ -37,8 +37,8 @@ function loginView(){
       <input type="password" id="loginPin" inputmode="numeric" placeholder="PIN" style="margin-top:10px;" autocomplete="off">
       ${st.loginError ? `<div class="err">${esc(st.loginError)}</div>` : ''}
       <button class="primary-btn" data-do="login" ${st.busy ? 'disabled' : ''}>${st.busy ? 'Checking…' : 'Sign in'}</button>
-      ${!REMOTE ? `<div class="demo-box">Demo mode: sign in as <b>Admin</b> with PIN <b>9999</b>. Data stays in this browser only.</div>` : ''}
-      ${REMOTE && !S.users.length && !sync.error ? '<div class="err">No users exist yet. Run supabase-setup.sql first (it creates the first Admin).</div>' : ''}
+      ${!REMOTE ? `<div class="demo-box">Demo mode: sign in as <b>Admin</b> with PIN <b>9999</b>. Data stays in this browser only.</div>` : (API ? `<div class="demo-box">MVP demo: sign in as <b>Admin</b>. The PIN is <b>9999</b> unless the ADMIN_PIN setting was changed in Vercel.</div>` : '')}
+      ${REMOTE && !S.users.length && !sync.error ? `<div class="err">No users exist yet. ${API ? 'The database may still be starting. Reload in a few seconds.' : 'Run supabase-setup.sql first (it creates the first Admin).'}</div>` : ''}
     </div>`;
 }
 function topbar(){

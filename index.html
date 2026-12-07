@@ -66,9 +66,9 @@ function completeTask(run){
 
 /* ---------- views ---------- */
 function loginView(){
-  const demo = (!REMOTE && st.showDemo) ? `
+  const demo = ((!REMOTE || API) && st.showDemo) ? `
     <table>${DEMO_ACCOUNTS.map(u => `<tr><td>${esc(u.name)}</td><td>${ROLE_LABEL[u.role]}</td><td>PIN ${u.pin}</td></tr>`).join('')}</table>
-    <div style="margin-top:8px;">Demo only: data stays on this device. Administrators sign in on the admin site.</div>` : '';
+    <div style="margin-top:8px;">${API ? 'Demo accounts for the MVP demo.' : 'Demo only: data stays on this device.'} Administrators sign in on the admin site.</div>` : '';
   return `
     <div class="id-wrap">
       <div class="brand" style="margin-bottom:28px;"><span class="brand-mark"></span>${esc(appName())}</div>
@@ -78,8 +78,8 @@ function loginView(){
       <input type="password" id="loginPin" inputmode="numeric" placeholder="PIN" style="margin-top:10px;" autocomplete="off">
       ${st.loginError ? `<div class="err">${esc(st.loginError)}</div>` : ''}
       <button class="primary-btn" data-do="login" ${st.busy ? 'disabled' : ''}>${st.busy ? 'Checking…' : 'Sign in'}</button>
-      ${!REMOTE ? `<div class="demo-box"><a data-do="toggleDemo">${st.showDemo ? 'Hide' : 'Show'} demo accounts</a>${demo}</div>` : ''}
-      ${REMOTE && !S.users.length && !sync.error ? '<div class="err">No users exist yet. An administrator must run the database setup first.</div>' : ''}
+      ${(!REMOTE || API) ? `<div class="demo-box"><a data-do="toggleDemo">${st.showDemo ? 'Hide' : 'Show'} demo accounts</a>${demo}</div>` : ''}
+      ${REMOTE && !S.users.length && !sync.error ? '<div class="err">No users exist yet. The database may still be starting. Reload in a few seconds.</div>' : ''}
     </div>`;
 }
 function topbar(){

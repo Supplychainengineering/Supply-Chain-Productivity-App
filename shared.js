@@ -5,7 +5,9 @@
    ===================================================================== */
 
 const CFG = window.SCP_CONFIG || {};
-const REMOTE = !!(CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY);
+const API = CFG.API ? (CFG.API === true ? '/api/db' : String(CFG.API)) : '';   // Vercel + Neon mode
+const SUPA = !API && !!(CFG.SUPABASE_URL && CFG.SUPABASE_ANON_KEY);                // Supabase mode
+const REMOTE = !!(API || SUPA);                                                    // otherwise: demo mode (this browser only)
 const LSP = 'scp:';
 function lsGet(k, d){ try{ const r = localStorage.getItem(LSP + k); return r ? JSON.parse(r) : d; }catch(e){ return d; } }
 function lsSet(k, v){ try{ localStorage.setItem(LSP + k, JSON.stringify(v)); }catch(e){ console.error('local save failed', e); } }
@@ -101,7 +103,13 @@ async function rest(method, path, body, headers){
   if(!r.ok){ let t = ''; try{ t = (await r.text()).slice(0,160); }catch(e){} throw new Error(r.status + ' ' + t); }
   return r.status === 204 ? null : r.json();
 }
+async function apiCall(body){
+  const r = await fetch(API, { method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify(body) });
+  if(!r.ok){ let t = ''; try{ const j = await r.json(); t = j.error || ''; }catch(e){} throw new Error(r.status + ' ' + t); }
+  return r.json();
+}
 async function dbLoad(t){
+  if(API) return (await apiCall({ op:'list', table:t })).rows;
   if(!REMOTE) return lsGet(t, []);
   const rows = await rest('GET', t + '?select=data&order=created_at.desc&limit=2000');
   return rows.map(r => r.data);
@@ -112,23 +120,28 @@ async function dbPut(t, obj){
     if(i >= 0) a[i] = obj; else a.unshift(obj);
     lsSet(t, a); return;
   }
+  if(API){ await apiCall({ op:'put', table:t, id:obj.id, data:obj }); return; }
   await rest('POST', t + '?on_conflict=id', [{ id:obj.id, data:obj }], { Prefer:'resolution=merge-duplicates,return=minimal' });
 }
 async function dbDel(t, id){
   if(!REMOTE){ lsSet(t, lsGet(t, []).filter(x => x.id !== id)); return; }
+  if(API){ await apiCall({ op:'del', table:t, id }); return; }
   await rest('DELETE', t + '?id=eq.' + encodeURIComponent(id), null, { Prefer:'return=minimal' });
 }
 async function dbClear(t){
   if(!REMOTE){ lsSet(t, []); return; }
+  if(API){ await apiCall({ op:'clear', table:t }); return; }
   await rest('DELETE', t + '?id=neq.__none__', null, { Prefer:'return=minimal' });
 }
 async function dbLoadConfig(){
   if(!REMOTE) return lsGet('config', null);
+  if(API) return (await apiCall({ op:'get', table:'settings', id:'config' })).row;
   const rows = await rest('GET', 'settings?id=eq.config&select=data');
   return rows && rows[0] ? rows[0].data : null;
 }
 async function dbSaveConfig(cfg){
   if(!REMOTE){ lsSet('config', cfg); return; }
+  if(API){ await apiCall({ op:'put', table:'settings', id:'config', data:cfg }); return; }
   await rest('POST', 'settings?on_conflict=id', [{ id:'config', data:cfg }], { Prefer:'resolution=merge-duplicates,return=minimal' });
 }
 
@@ -469,6 +482,7 @@ function stepsDetail(steps){
 /* ----- photos are kept apart from run records so those stay small ----- */
 async function dbGetPhoto(id){
   if(!REMOTE){ const p = lsGet('photos', []).find(x => x.id === id); return p ? p.data : null; }
+  if(API){ const r = await apiCall({ op:'get', table:'photos', id }); return r.row ? r.row.data : null; }
   const r = await rest('GET', 'photos?id=eq.' + encodeURIComponent(id) + '&select=data');
   return r && r[0] && r[0].data ? r[0].data.data : null;
 }
