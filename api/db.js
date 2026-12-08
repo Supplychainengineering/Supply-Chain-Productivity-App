@@ -1,32 +1,74 @@
 /* api/db.js — the app's only server code (a Vercel serverless function).
-   The browser pages call POST /api/db; this function talks to Neon Postgres.
-   The database address stays in an environment variable (DATABASE_URL, set
-   automatically when you connect Neon to the Vercel project).
+   The browser pages call POST /api/db; this function reads and writes the
+   relational tables in the "scp" schema of your Neon database (see
+   schema_core.sql). The database address stays in an environment variable
+   (DATABASE_URL, set automatically when you connect Neon to the Vercel project).
 
-   DEMO-GRADE SECURITY: anyone who can open the site can call this endpoint.
-   Fine for an MVP demo with made-up data. Before real use, check the PIN
-   on the server and add per-role permissions here.                        */
-const crypto = require('crypto');
+   Every request names a hospital (its code, e.g. MAIN). Everything read or
+   written is limited to that hospital.
 
-const TABLES = ['users', 'logs', 'assignments', 'audit', 'settings', 'photos'];
-const CLEARABLE = ['logs', 'assignments', 'audit', 'photos'];
+   DEMO-GRADE SECURITY: anyone who can open the site can call this endpoint and
+   the PIN is checked in the browser. Fine for an MVP demo with made-up data.
+   Before real use, check the PIN here on the server, issue a session, and take
+   the hospital and permissions from the signed-in user instead of the request. */
+
+const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const TABLES = ['users', 'logs', 'assignments', 'audit', 'settings', 'photos', 'shifts'];
+const CLEARABLE = ['logs', 'photos'];            // the audit log can never be cleared
 const MAX_ROWS = 2000;
+const UDF = Array.from({ length: 20 }, (_, i) => 'udf' + (i + 1));
+const ROLE_IN = { operator:'operator', supervisor:'supervisor', admin:'administrator' };
+const ROLE_OUT = { operator:'operator', supervisor:'supervisor', administrator:'admin' };
+const PRIORITIES = ['low', 'normal', 'high', 'urgent'];
+const ASSIGN_STATUS = ['assigned', 'in_progress', 'done', 'cancelled'];
 
-/* First-run data: an Admin plus three demo people. Change ADMIN_PIN in Vercel
-   (Settings > Environment Variables) before sharing the link widely.        */
-function seedUsers(){
-  const adminPin = process.env.ADMIN_PIN || '9999';
-  const people = [
-    { id:'u_admin', name:'Admin',      role:'admin',      pin:adminPin },
-    { id:'u1',      name:'J. Alvarez', role:'operator',   pin:'1111' },
-    { id:'u2',      name:'M. Chen',    role:'operator',   pin:'2222' },
-    { id:'u3',      name:'S. Patel',   role:'supervisor', pin:'5678' },
-  ];
-  if(process.env.SEED_DEMO_USERS === '0') people.splice(1);
-  return people.map(p => ({
-    id:p.id, name:p.name, role:p.role, active:true,
-    pinHash:crypto.createHash('sha256').update('scp|' + p.name.trim().toLowerCase() + '|' + p.pin).digest('hex'),
-  }));
+class HttpError extends Error { constructor(code, msg){ super(msg); this.http = code; } }
+const bad = msg => new HttpError(400, msg);
+const isUuid = v => typeof v === 'string' && UUID.test(v);
+const clean = v => { v = v == null ? '' : String(v).trim(); return v === '' ? null : v; };
+const iso = ms => new Date(Number(ms)).toISOString();
+const num = v => v == null || v === '' ? null : Number(v);
+
+/* ---------- step helpers (activity profile) ---------- */
+const HAS_REQUIRED = ['text', 'number', 'photo', 'choice'];
+function splitStep(s){
+  const T = ['button','scan','text','number','photo','choice','checklist'];
+  if(!s || !T.includes(s.type)) throw bad('A step has an unknown type.');
+  const params = {};
+  Object.keys(s).forEach(k => { if(!['id','type','label','hint','required'].includes(k)) params[k] = s[k]; });
+  params.cid = String(s.id || '');
+  return { type:s.type, label:String(s.label || '').trim() || '(no text)', hint:clean(s.hint),
+           required:HAS_REQUIRED.includes(s.type) ? s.required !== false : true, params };
+}
+function joinStep(r){
+  const p = Object.assign({}, r.params || {}); const id = p.cid; delete p.cid;
+  const o = { id, type:r.type, label:r.label, hint:r.hint || '' };
+  if(HAS_REQUIRED.includes(r.type)) o.required = !!r.required;
+  return Object.assign(o, p);
+}
+function stable(v){
+  if(Array.isArray(v)) return '[' + v.map(stable).join(',') + ']';
+  if(v && typeof v === 'object') return '{' + Object.keys(v).sort().map(k => JSON.stringify(k) + ':' + stable(v[k])).join(',') + '}';
+  return JSON.stringify(v === undefined ? null : v);
+}
+/* Which transaction_history column a step fills (worked out from how the step is set up). */
+function capturesAs(s){
+  const name = ((s.saveAs || '') + ' ' + (s.label || '')).toLowerCase();
+  if(s.type === 'scan'){
+    if(s.kind === 'barcode') return /\bpo\b|purchase|order/.test(name) ? 'po_number' : 'item_number';
+    return 'location';
+  }
+  if(s.type === 'number') return /expir/.test(name) ? null : 'quantity';
+  if(s.type === 'text'){ if(/\blot\b/.test(name)) return 'lot_number'; if(/note|comment|reason/.test(name)) return 'note'; }
+  return null;
+}
+function guessLocationType(n){
+  n = String(n).toLowerCase();
+  if(/storeroom|stock|shelf|quarantine|returns area/.test(n)) return 'storeroom';
+  if(/receiving|dock/.test(n)) return 'dock';
+  if(/bin/.test(n)) return 'bin';
+  if(/core|hallway|\bor\b/.test(n)) return 'core';
+  return 'other';
 }
 
 /* `query(text, params)` must return { rows }. Injected so it can be tested. */
@@ -34,51 +76,460 @@ function createHandler(query){
   let ready = null;
   function ensure(){
     if(!ready) ready = (async () => {
-      for(const t of TABLES) await query(`create table if not exists ${t} (id text primary key, data jsonb not null, created_at timestamptz not null default now())`);
-      const n = await query('select count(*)::int as n from users');
-      if(!n.rows[0].n){
-        for(const u of seedUsers()) await query('insert into users (id, data) values ($1, $2) on conflict (id) do nothing', [u.id, JSON.stringify(u)]);
+      let r;
+      try{ r = await query('select count(*)::int as n from scp.facilities'); }
+      catch(e){
+        if(e && e.code === '42P01') throw new HttpError(500, 'The database tables are not set up yet. In Neon, open the SQL Editor and run the file schema_core.sql once, then reload.');
+        throw e;
       }
+      if(!r.rows[0].n) throw new HttpError(500, 'The database has no hospital yet. Run schema_core.sql in the Neon SQL Editor.');
     })().catch(e => { ready = null; throw e; });
     return ready;
   }
+
+  async function facility(code){
+    let r;
+    if(code){ r = await query('select facility_id, code, name from scp.facilities where active and lower(code) = lower($1)', [String(code)]); }
+    else{
+      r = await query('select facility_id, code, name from scp.facilities where active');
+      if(r.rows.length > 1) throw bad('Choose a hospital.');
+    }
+    if(!r.rows[0]) throw bad('That hospital was not found.');
+    return r.rows[0];
+  }
+  async function userIdByName(f, name){
+    if(!name) return null;
+    const r = await query('select user_id from scp.users where home_facility_id = $1 and lower(username) = lower($2)', [f.facility_id, String(name)]);
+    return r.rows[0] ? r.rows[0].user_id : null;
+  }
+  async function activityByCode(f, code){
+    const r = await query(`select a.activity_id, a.department_id, a.current_version_id, a.name
+      from scp.activities a join scp.departments d on d.department_id = a.department_id
+      where d.facility_id = $1 and a.code = $2`, [f.facility_id, String(code || '')]);
+    return r.rows[0] || null;
+  }
+  async function locationId(f, name, deptId){
+    name = clean(name); if(!name) return null;
+    const r = await query('select location_id from scp.locations where facility_id = $1 and qr_code = $2', [f.facility_id, name]);
+    if(r.rows[0]) return r.rows[0].location_id;
+    const ins = await query(`insert into scp.locations (facility_id, department_id, qr_code, name, location_type) values ($1,$2,$3,$3,$4)
+      on conflict (facility_id, qr_code) do update set name = excluded.name returning location_id`, [f.facility_id, deptId || null, name, guessLocationType(name)]);
+    return ins.rows[0].location_id;
+  }
+
+  /* ================= users ================= */
+  const USER_SELECT = `select u.user_id, u.employee_id, u.username, u.full_name, u.email, r.code as role_code, s.code as shift_code,
+      u.hire_date::text as hire_date, u.status, u.pin_hash, (extract(epoch from u.created_at) * 1000) as created_ms,
+      ${UDF.map(k => 'u.' + k).join(', ')}
+    from scp.users u join scp.roles r on r.role_id = u.role_id left join scp.shift_definitions s on s.shift_id = u.shift_id`;
+  function userOut(x){
+    const o = { id:x.user_id, name:x.username, fullName:x.full_name, role:ROLE_OUT[x.role_code] || x.role_code, active:x.status === 'active',
+                pinHash:x.pin_hash || '', createdAt:Math.round(Number(x.created_ms)) };
+    if(x.employee_id) o.employeeId = x.employee_id;
+    if(x.email) o.email = x.email;
+    if(x.shift_code) o.shift = x.shift_code;
+    if(x.hire_date) o.hireDate = x.hire_date;
+    UDF.forEach(k => { if(x[k] != null) o[k] = x[k]; });
+    return o;
+  }
+  async function usersList(f){
+    const r = await query(USER_SELECT + ' where u.home_facility_id = $1 order by u.created_at limit ' + MAX_ROWS, [f.facility_id]);
+    return r.rows.map(userOut);
+  }
+  async function usersPut(f, id, d){
+    if(!isUuid(id)) throw bad('Bad user id.');
+    const name = clean(d.name); if(!name) throw bad('A user needs a name.');
+    const roleCode = ROLE_IN[d.role]; if(!roleCode) throw bad('Unknown role.');
+    const role = await query('select role_id from scp.roles where code = $1', [roleCode]);
+    let shiftId = null;
+    if(clean(d.shift)){
+      const s = await query('select shift_id from scp.shift_definitions where code = $1', [String(d.shift)]);
+      shiftId = s.rows[0] ? s.rows[0].shift_id : null;
+    }
+    const hire = clean(d.hireDate);
+    if(hire && !/^\d{4}-\d{2}-\d{2}$/.test(hire)) throw bad('Hire date must look like 2026-01-31.');
+    const cols = ['employee_id','username','full_name','email','role_id','shift_id','hire_date','status','pin_hash'];
+    const vals = [clean(d.employeeId), name, clean(d.fullName) || name, clean(d.email), role.rows[0].role_id, shiftId, hire, d.active === false ? 'inactive' : 'active', clean(d.pinHash)];
+    const casts = [null, null, null, null, 'uuid', 'uuid', 'date', null, null];
+    UDF.forEach(k => { cols.push(k); vals.push(d[k] == null ? null : String(d[k])); casts.push(null); });
+    const ph = cols.map((c, i) => '$' + (i + 3) + (casts[i] ? '::' + casts[i] : ''));
+    const upd = cols.map(c => c + ' = excluded.' + c).join(', ');
+    let r;
+    try{
+      r = await query(`insert into scp.users (user_id, home_facility_id, ${cols.join(', ')}, pin_changed_at)
+        values ($1::uuid, $2::uuid, ${ph.join(', ')}, now())
+        on conflict (user_id) do update set ${upd},
+          pin_changed_at = case when scp.users.pin_hash is distinct from excluded.pin_hash then now() else scp.users.pin_changed_at end
+        where scp.users.home_facility_id = excluded.home_facility_id
+        returning user_id`, [id, f.facility_id].concat(vals));
+    }catch(e){
+      if(e && e.code === '23505') throw new HttpError(409, 'That name, badge number or email is already used at this hospital.');
+      throw e;
+    }
+    if(!r.rows[0]) throw new HttpError(403, 'That user belongs to another hospital.');
+  }
+  async function usersDel(f, id){
+    if(!isUuid(id)) throw bad('Bad user id.');
+    try{
+      await query('delete from scp.users where user_id = $1 and home_facility_id = $2', [id, f.facility_id]);
+    }catch(e){
+      if(e && e.code === '23503'){
+        await query("update scp.users set status = 'inactive' where user_id = $1 and home_facility_id = $2", [id, f.facility_id]);
+        throw new HttpError(409, 'This person has recorded work, so the account was deactivated instead of deleted.');
+      }
+      throw e;
+    }
+  }
+
+  /* ================= assignments ================= */
+  async function assignmentsList(f){
+    const r = await query(`select a.assignment_id, act.code as activity_code, a.assigned_to, ou.username as operator_name, a.assigned_by, bu.username as by_name,
+        a.priority, a.status, a.note, (extract(epoch from a.created_at) * 1000) as created_ms,
+        (extract(epoch from a.started_at) * 1000) as started_ms, (extract(epoch from a.completed_at) * 1000) as completed_ms,
+        (select run_id from scp.runs where assignment_id = a.assignment_id order by started_at desc limit 1) as run_id
+      from scp.assignments a
+      join scp.users ou on ou.user_id = a.assigned_to
+      join scp.users bu on bu.user_id = a.assigned_by
+      join scp.activities act on act.activity_id = a.activity_id
+      where ou.home_facility_id = $1 and a.status <> 'cancelled'
+      order by a.created_at desc limit ${MAX_ROWS}`, [f.facility_id]);
+    return r.rows.map(x => {
+      const o = { id:x.assignment_id, activityId:x.activity_code, operatorId:x.assigned_to, operatorName:x.operator_name, assignedBy:x.by_name,
+                  assignedById:x.assigned_by, note:x.note || '', priority:x.priority, status:x.status, createdAt:Math.round(Number(x.created_ms)) };
+      if(x.started_ms != null) o.startedAt = Math.round(Number(x.started_ms));
+      if(x.completed_ms != null) o.completedAt = Math.round(Number(x.completed_ms));
+      if(x.run_id) o.logId = x.run_id;
+      return o;
+    });
+  }
+  async function assignmentsPut(f, id, d){
+    if(!isUuid(id)) throw bad('Bad assignment id.');
+    const act = await activityByCode(f, d.activityId); if(!act) throw bad('That activity is not in the database yet. Open the admin site and save the activities once.');
+    if(!isUuid(d.operatorId)) throw bad('Pick an operator.');
+    const by = isUuid(d.assignedById) ? d.assignedById : await userIdByName(f, d.assignedBy);
+    if(!by) throw bad('Could not tell who assigned this.');
+    const ok = await query('select 1 from scp.users where user_id = $1 and home_facility_id = $2', [d.operatorId, f.facility_id]);
+    if(!ok.rows[0]) throw new HttpError(403, 'That operator belongs to another hospital.');
+    const pri = PRIORITIES.includes(d.priority) ? d.priority : 'normal';
+    const status = ASSIGN_STATUS.includes(d.status) ? d.status : 'assigned';
+    await query(`insert into scp.assignments (assignment_id, activity_id, assigned_to, assigned_by, priority, status, note, created_at, started_at, completed_at)
+      values ($1::uuid,$2::uuid,$3::uuid,$4::uuid,$5,$6,$7, $8::timestamptz, $9::timestamptz, $10::timestamptz)
+      on conflict (assignment_id) do update set priority = excluded.priority, status = excluded.status, note = excluded.note,
+        started_at = excluded.started_at, completed_at = excluded.completed_at`,
+      [id, act.activity_id, d.operatorId, by, pri, status, clean(d.note), iso(d.createdAt || Date.now()),
+       d.startedAt ? iso(d.startedAt) : null, d.completedAt ? iso(d.completedAt) : null]);
+  }
+  async function assignmentsDel(f, id){
+    if(!isUuid(id)) throw bad('Bad assignment id.');
+    const mine = `assignment_id = $1 and assigned_to in (select user_id from scp.users where home_facility_id = $2)`;
+    const used = await query('select 1 from scp.runs where assignment_id = $1 limit 1', [id]);
+    if(used.rows[0]) await query(`update scp.assignments set status = 'cancelled' where ${mine}`, [id, f.facility_id]);
+    else await query(`delete from scp.assignments where ${mine}`, [id, f.facility_id]);
+  }
+
+  /* ================= audit log (insert-only) ================= */
+  async function auditList(f){
+    const r = await query(`select audit_id, (extract(epoch from occurred_at) * 1000) as at_ms, actor_name, actor_role, action, detail
+      from scp.audit_log where facility_id = $1 order by occurred_at desc, audit_id desc limit ${MAX_ROWS}`, [f.facility_id]);
+    return r.rows.map(x => ({ id:String(x.audit_id), at:Math.round(Number(x.at_ms)), by:x.actor_name || '', role:x.actor_role || '', action:x.action, detail:x.detail || '' }));
+  }
+  async function auditPut(f, d){
+    const uid = await userIdByName(f, d.by);
+    await query(`insert into scp.audit_log (facility_id, occurred_at, actor_user_id, actor_name, actor_role, action, detail, source)
+      values ($1, $2::timestamptz, $3, $4, $5, $6, $7, 'app')`,
+      [f.facility_id, iso(d.at || Date.now()), uid, clean(d.by), clean(d.role), String(d.action || '').slice(0, 200) || '(none)', clean(d.detail)]);
+  }
+
+  /* ================= settings and the activity profile ================= */
+  async function settingsGet(f){
+    const r = await query("select value from scp.facility_settings where facility_id = $1 and setting_key = 'ui_config'", [f.facility_id]);
+    return r.rows[0] ? r.rows[0].value : null;
+  }
+  async function settingsPut(f, d, profile){
+    await query(`insert into scp.facility_settings (facility_id, setting_key, value) values ($1, 'ui_config', $2::jsonb)
+      on conflict (facility_id, setting_key) do update set value = excluded.value, updated_at = now()`, [f.facility_id, JSON.stringify(d)]);
+    if(profile) await syncProfile(f, profile);
+  }
+  /* Copies the departments, activities and steps the admin screen builds into the relational tables. */
+  async function syncProfile(f, p){
+    const depts = Array.isArray(p.departments) ? p.departments : [], acts = Array.isArray(p.activities) ? p.activities : [];
+    // departments
+    const have = (await query('select department_id, code, name, active, sort_order from scp.departments where facility_id = $1', [f.facility_id])).rows;
+    const deptId = {};
+    for(let i = 0; i < depts.length; i++){
+      const d = depts[i], code = String(d.code), name = String(d.name || code), active = d.enabled !== false, ord = i + 1;
+      const ex = have.find(x => x.code === code);
+      if(!ex){
+        const r = await query('insert into scp.departments (facility_id, code, name, sort_order, active) values ($1,$2,$3,$4,$5) returning department_id', [f.facility_id, code, name, ord, active]);
+        deptId[code] = r.rows[0].department_id;
+      }else{
+        deptId[code] = ex.department_id;
+        if(ex.name !== name || ex.active !== active || ex.sort_order !== ord) await query('update scp.departments set name=$2, active=$3, sort_order=$4 where department_id=$1', [ex.department_id, name, active, ord]);
+      }
+    }
+    const keep = depts.map(d => String(d.code));
+    if(keep.length) await query('update scp.departments set active = false where facility_id = $1 and active and not (code = any($2::text[]))', [f.facility_id, '{' + keep.map(c => '"' + c.replace(/(["\\])/g, '\\$1') + '"').join(',') + '}']);
+
+    // activities
+    const locs = (await query('select location_id, qr_code from scp.locations where facility_id = $1', [f.facility_id])).rows;
+    const locId = {};
+    locs.forEach(l => { locId[l.qr_code] = l.location_id; });
+    const needLoc = async (name, dept) => { name = clean(name); if(!name) return null; if(!locId[name]) locId[name] = await locationId(f, name, deptId[dept]); return locId[name]; };
+    const existing = (await query(`select a.activity_id, a.code, a.department_id, a.name, a.description, a.icon, a.color, a.active, a.sort_order,
+        a.default_from_location_id, a.default_to_location_id, a.current_version_id
+      from scp.activities a join scp.departments d on d.department_id = a.department_id where d.facility_id = $1`, [f.facility_id])).rows;
+    const stepRows = (await query(`select a.code, v.version_id, s.position, s.step_type, s.label, s.hint, s.required, s.params
+      from scp.activities a join scp.departments d on d.department_id = a.department_id
+      join scp.activity_versions v on v.activity_id = a.activity_id and v.status = 'published'
+      join scp.activity_steps s on s.version_id = v.version_id where d.facility_id = $1 order by a.code, s.position`, [f.facility_id])).rows;
+    const published = {};
+    stepRows.forEach(s => { (published[s.code] = published[s.code] || []).push(s); });
+
+    for(let i = 0; i < acts.length; i++){
+      const a = acts[i], code = String(a.code);
+      if(!deptId[a.dept]) throw bad('Activity “' + (a.name || code) + '” is in a department that does not exist.');
+      const fromId = await needLoc(a.from, a.dept), toId = await needLoc(a.to, a.dept);
+      const f1 = { dept:deptId[a.dept], name:String(a.name || code), desc:clean(a.desc), icon:clean(a.icon), color:clean(a.color), active:a.enabled !== false, ord:i + 1, from:fromId, to:toId };
+      let ex = existing.find(x => x.code === code), actId, curVer;
+      if(!ex){
+        const r = await query(`insert into scp.activities (department_id, code, name, description, icon, color, default_from_location_id, default_to_location_id, sort_order, active)
+          values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning activity_id`, [f1.dept, code, f1.name, f1.desc, f1.icon, f1.color, f1.from, f1.to, f1.ord, f1.active]);
+        actId = r.rows[0].activity_id; curVer = null;
+      }else{
+        actId = ex.activity_id; curVer = ex.current_version_id;
+        if(ex.department_id !== f1.dept || ex.name !== f1.name || (ex.description || null) !== f1.desc || (ex.icon || null) !== f1.icon || (ex.color || null) !== f1.color ||
+           ex.active !== f1.active || ex.sort_order !== f1.ord || ex.default_from_location_id !== f1.from || ex.default_to_location_id !== f1.to){
+          await query(`update scp.activities set department_id=$2, name=$3, description=$4, icon=$5, color=$6, active=$7, sort_order=$8,
+            default_from_location_id=$9, default_to_location_id=$10 where activity_id=$1`, [actId, f1.dept, f1.name, f1.desc, f1.icon, f1.color, f1.active, f1.ord, f1.from, f1.to]);
+        }
+      }
+      // steps: write a new published version only when they changed
+      const flow = Array.isArray(a.flow) ? a.flow : [];
+      const incoming = flow.map(splitStep);
+      const canonIn = stable(incoming.map(s => joinStep(s)));
+      const canonOld = stable((published[code] || []).map(joinStep));
+      if(canonIn !== canonOld && incoming.length){
+        await query("update scp.activity_versions set status = 'retired' where activity_id = $1 and status = 'published'", [actId]);
+        const nv = await query('select coalesce(max(version_no), 0) + 1 as n from scp.activity_versions where activity_id = $1', [actId]);
+        const v = await query(`insert into scp.activity_versions (activity_id, version_no, status, change_note, published_at)
+          values ($1, $2, 'published', 'Saved from the admin screen', now()) returning version_id`, [actId, nv.rows[0].n]);
+        const params = [], rows = incoming.map((s, k) => {
+          const o = params.length;
+          params.push(v.rows[0].version_id, k + 1, s.type, s.label, s.hint, s.required, capturesAs(Object.assign({}, s.params, { type:s.type, label:s.label })), JSON.stringify(s.params));
+          return `($${o+1}::uuid,$${o+2}::int,$${o+3},$${o+4},$${o+5},$${o+6}::boolean,$${o+7},$${o+8}::jsonb)`;
+        });
+        await query(`insert into scp.activity_steps (version_id, position, step_type, label, hint, required, captures_as, params) values ${rows.join(',')}`, params);
+        await query('update scp.activities set current_version_id = $2 where activity_id = $1', [actId, v.rows[0].version_id]);
+      }
+    }
+    // activities that were deleted in the admin screen stay in the database (history points to them) but are switched off
+    const codes = acts.map(a => String(a.code));
+    for(const ex of existing){ if(!codes.includes(ex.code) && ex.active) await query('update scp.activities set active = false where activity_id = $1', [ex.activity_id]); }
+  }
+
+  /* ================= runs (the app calls them "logs") ================= */
+  async function logsList(f){
+    const r = await query(`select r.run_id, r.user_id, u.username, r.assignment_id, r.source,
+        (extract(epoch from r.started_at) * 1000) as started_ms, (extract(epoch from r.completed_at) * 1000) as completed_ms,
+        d.name as dept_name, a.code as act_code, a.name as act_name, a.color, fl.name as from_name, tl.name as to_name,
+        exists (select 1 from scp.run_adjustments j where j.run_id = r.run_id) as edited
+      from scp.runs r
+      join scp.users u on u.user_id = r.user_id
+      join scp.departments d on d.department_id = r.department_id
+      join scp.activities a on a.activity_id = r.activity_id
+      left join scp.locations fl on fl.location_id = r.from_location_id
+      left join scp.locations tl on tl.location_id = r.to_location_id
+      where r.facility_id = $1 and r.status = 'completed'
+      order by r.completed_at desc limit ${MAX_ROWS}`, [f.facility_id]);
+    if(!r.rows.length) return [];
+    const ids = r.rows.map(x => x.run_id);
+    const st = await query(`select run_id, step_position, step_label, step_type, step_key, value_text, photo_id, status, duration_seconds,
+        (extract(epoch from completed_at) * 1000) as at_ms, step_id
+      from scp.transaction_history where run_id in (select jsonb_array_elements_text($1::jsonb)::uuid)
+      order by run_id, step_position, transaction_id`, [JSON.stringify(ids)]);
+    const byRun = {};
+    st.rows.forEach(s => {
+      const o = { type:s.step_type, label:s.step_label, value:s.value_text || '', secs:s.duration_seconds == null ? 0 : s.duration_seconds, at:Math.round(Number(s.at_ms)) };
+      if(s.step_key) o.key = s.step_key;
+      if(s.status === 'skipped') o.skipped = true;
+      if(s.photo_id) o.photoId = s.photo_id;
+      (byRun[s.run_id] = byRun[s.run_id] || []).push(o);
+    });
+    return r.rows.map(x => {
+      const started = Math.round(Number(x.started_ms)), done = Math.round(Number(x.completed_ms));
+      const o = { id:x.run_id, employee:x.username, userId:x.user_id, department:x.dept_name, activity:x.act_name, activityId:x.act_code, color:x.color || '',
+                  from:x.from_name || '', to:x.to_name || '', startedAt:started, completedAt:done, durationMs:done - started, assignmentId:x.assignment_id || null };
+      if(x.source === 'manual') o.manual = true;
+      if(x.edited) o.edited = true;
+      if(byRun[x.run_id]) o.steps = byRun[x.run_id];
+      return o;
+    });
+  }
+  async function logsPut(f, id, d){
+    if(!isUuid(id)) throw bad('Bad run id.');
+    if(!isUuid(d.userId)) throw bad('A run needs the user who did it.');
+    const act = await activityByCode(f, d.activityId);
+    if(!act) throw bad('That activity is not in the database yet. Open the admin site and save the activities once.');
+    const u = await query('select user_id, username, shift_id from scp.users where user_id = $1 and home_facility_id = $2', [d.userId, f.facility_id]);
+    if(!u.rows[0]) throw new HttpError(403, 'That user belongs to another hospital.');
+    const user = u.rows[0];
+    const started = Number(d.startedAt), done = Number(d.completedAt);
+    if(!isFinite(started) || !isFinite(done) || done < started) throw bad('The run times are not valid.');
+    const fromId = await locationId(f, d.from, act.department_id), toId = await locationId(f, d.to, act.department_id);
+    const old = await query('select run_id, user_id, activity_id, from_location_id, to_location_id, started_at, completed_at from scp.runs where run_id = $1 and facility_id = $2', [id, f.facility_id]);
+
+    if(old.rows[0]){                                           // an edit: change the run, keep the original in run_adjustments
+      const o = old.rows[0];
+      const by = isUuid(d.editedBy) ? d.editedBy : user.user_id;
+      await query(`insert into scp.run_adjustments (run_id, adjusted_by, reason, old_values, new_values)
+        values ($1, $2, 'Edited on the admin screen', $3::jsonb, $4::jsonb)`,
+        [id, by, JSON.stringify({ user_id:o.user_id, activity_id:o.activity_id, started_at:o.started_at, completed_at:o.completed_at }),
+                 JSON.stringify({ user_id:user.user_id, activity_id:act.activity_id, started_at:iso(started), completed_at:iso(done) })]);
+      const verChanged = o.activity_id !== act.activity_id;
+      await query(`update scp.runs set user_id = $2, activity_id = $3, department_id = $4, from_location_id = $5, to_location_id = $6,
+          started_at = $7::timestamptz, completed_at = $8::timestamptz
+          ${verChanged ? ', activity_version_id = coalesce($9::uuid, activity_version_id)' : ''} where run_id = $1`,
+        [id, user.user_id, act.activity_id, act.department_id, fromId, toId, iso(started), iso(done)].concat(verChanged ? [act.current_version_id] : []));
+      return;
+    }
+    if(!act.current_version_id) throw bad('That activity has no published steps yet. Open the admin site and save the activities once.');
+    const manual = !!d.manual;
+    const assign = isUuid(d.assignmentId) ? (await query('select 1 from scp.assignments where assignment_id = $1', [d.assignmentId])).rows[0] : null;
+    await query(`insert into scp.runs (run_id, user_id, activity_id, activity_version_id, assignment_id, facility_id, department_id, shift_id,
+        from_location_id, to_location_id, status, source, started_at, completed_at)
+      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'completed',$11,$12::timestamptz,$13::timestamptz)`,
+      [id, user.user_id, act.activity_id, act.current_version_id, assign ? d.assignmentId : null, f.facility_id, act.department_id, user.shift_id,
+       fromId, toId, manual ? 'manual' : 'app', iso(started), iso(done)]);
+
+    const steps = Array.isArray(d.steps) ? d.steps : [];
+    if(!steps.length) return;
+    try{
+      const defs = (await query('select step_id, position, captures_as, params from scp.activity_steps where version_id = $1', [act.current_version_id])).rows;
+      const uoms = (await query('select uom_code, description from scp.units_of_measure')).rows;
+      const rows = [];
+      for(let i = 0; i < steps.length; i++){
+        const s = steps[i], def = defs.find(x => x.params && x.params.cid === s.sid) || null;
+        const cap = def ? def.captures_as : null, val = s.value == null ? '' : String(s.value), done_ = Number(s.at) || done, secs = Math.max(0, Number(s.secs) || 0);
+        const unit = def && def.params && def.params.unit ? String(def.params.unit).trim().toLowerCase() : '';
+        const uom = unit ? (uoms.find(x => x.uom_code.toLowerCase() === unit || x.description.toLowerCase() === unit) || {}).uom_code || null : null;
+        let qty = null;
+        if(cap === 'quantity'){ qty = s.num != null ? Number(s.num) : parseFloat(val); if(!isFinite(qty)) qty = null; }
+        rows.push({
+          user_id:user.user_id, user_name:user.username, shift_id:user.shift_id, activity_id:act.activity_id, activity_name:d.activity || act.name,
+          step_id:def ? def.step_id : null, step_position:def ? def.position : i + 1, step_label:String(s.label || '(step)'), step_type:String(s.type || 'button'),
+          step_key:clean(s.key), department_id:act.department_id,
+          location_id:cap === 'location' && !s.skipped && val ? await locationId(f, val, act.department_id) : null,
+          item_number:cap === 'item_number' ? clean(val) : null, quantity:qty, uom_code:cap === 'quantity' ? uom : null,
+          lot_number:cap === 'lot_number' ? clean(val) : null, po_number:cap === 'po_number' ? clean(val) : null,
+          value_text:clean(val), photo_id:isUuid(s.photoId) ? s.photoId : null, status:s.skipped ? 'skipped' : 'completed',
+          started_at:iso(done_ - secs * 1000), completed_at:iso(done_),
+        });
+      }
+      const cols = [['run_id','uuid'],['user_id','uuid'],['user_name'],['shift_id','uuid'],['activity_id','uuid'],['activity_name'],['step_id','uuid'],['step_position','int'],
+        ['step_label'],['step_type'],['step_key'],['facility_id','uuid'],['department_id','uuid'],['location_id','uuid'],['item_number'],['quantity','numeric'],['uom_code'],
+        ['lot_number'],['po_number'],['value_text'],['photo_id','uuid'],['status'],['started_at','timestamptz'],['completed_at','timestamptz'],['transaction_at','timestamptz']];
+      const params = [], vals = rows.map(r => {
+        r.run_id = id; r.facility_id = f.facility_id; r.transaction_at = r.completed_at;
+        return '(' + cols.map(([n, c]) => { params.push(r[n] === undefined ? null : r[n]); return '$' + params.length + (c ? '::' + c : ''); }).join(',') + ')';
+      });
+      await query(`insert into scp.transaction_history (${cols.map(c => c[0]).join(',')}) values ${vals.join(',')}`, params);
+      await query(`update scp.attachments a set run_id = $1, transaction_id = th.transaction_id from scp.transaction_history th
+        where th.run_id = $1 and th.photo_id = a.attachment_id and a.facility_id = $2`, [id, f.facility_id]);
+    }catch(e){
+      await query('delete from scp.transaction_history where run_id = $1', [id]).catch(() => {});
+      await query('delete from scp.runs where run_id = $1', [id]).catch(() => {});
+      throw e;
+    }
+  }
+  async function deleteRuns(f, id){
+    const scope = id ? 'run_id = $2 and ' : '';
+    const p = id ? [f.facility_id, id] : [f.facility_id];
+    const mine = `${scope}facility_id = $1`;
+    await query(`delete from scp.attachments where run_id in (select run_id from scp.runs where ${mine})`, p);
+    await query(`delete from scp.run_adjustments where run_id in (select run_id from scp.runs where ${mine})`, p);
+    await query(`delete from scp.transaction_history where run_id in (select run_id from scp.runs where ${mine})`, p);
+    await query(`delete from scp.runs where ${mine}`, p);
+  }
+
+  /* ================= photos ================= */
+  async function photoPut(f, id, d){
+    if(!isUuid(id)) throw bad('Bad photo id.');
+    if(typeof d.data !== 'string' || !/^data:image\//.test(d.data)) throw bad('That is not a picture.');
+    if(d.data.length > 1500000) throw bad('That picture is too large.');
+    const run = isUuid(d.logId) ? (await query('select run_id from scp.runs where run_id = $1 and facility_id = $2', [d.logId, f.facility_id])).rows[0] : null;
+    await query(`insert into scp.attachments (attachment_id, facility_id, run_id, mime_type, size_bytes, image_data) values ($1::uuid,$2,$3,'image/jpeg',$4,$5)
+      on conflict (attachment_id) do update set image_data = excluded.image_data, size_bytes = excluded.size_bytes
+      where scp.attachments.facility_id = excluded.facility_id`, [id, f.facility_id, run ? run.run_id : null, d.data.length, d.data]);
+  }
+
+  /* ================= request handling ================= */
   return async function handler(req, res){
     res.setHeader('Cache-Control', 'no-store');
-    if(req.method !== 'POST'){ res.statusCode = 405; res.setHeader('Allow', 'POST'); return res.end(JSON.stringify({ error:'Use POST.' })); }
+    const send = (code, obj) => { res.statusCode = code; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(obj)); };
+    if(req.method !== 'POST'){ res.setHeader('Allow', 'POST'); return send(405, { error:'Use POST.' }); }
     let b = req.body;
     if(typeof b === 'string'){ try{ b = JSON.parse(b); }catch(e){ b = null; } }
-    const send = (code, obj) => { res.statusCode = code; res.setHeader('Content-Type', 'application/json'); res.end(JSON.stringify(obj)); };
     if(!b || typeof b !== 'object') return send(400, { error:'Bad request.' });
-    const { op, table, id, data } = b;
-    if(!TABLES.includes(table)) return send(400, { error:'Unknown table.' });
+    const { op, table, id, data, hospital, profile } = b;
     try{
       await ensure();
+      if(op === 'hospitals'){
+        const r = await query('select code, name from scp.facilities where active order by name');
+        return send(200, { rows:r.rows });
+      }
+      if(!TABLES.includes(table)) return send(400, { error:'Unknown table.' });
+      const f = await facility(hospital);
+
       if(op === 'list'){
-        const r = await query(`select data from ${table} order by created_at desc limit ${MAX_ROWS}`);
-        return send(200, { rows:r.rows.map(x => x.data) });
+        let rows;
+        if(table === 'users') rows = await usersList(f);
+        else if(table === 'logs') rows = await logsList(f);
+        else if(table === 'assignments') rows = await assignmentsList(f);
+        else if(table === 'audit') rows = await auditList(f);
+        else if(table === 'shifts'){
+          const r = await query("select shift_id, code, name, to_char(start_time, 'HH24:MI') as s, to_char(end_time, 'HH24:MI') as e from scp.shift_definitions where active order by start_time");
+          rows = r.rows.map(x => ({ id:x.shift_id, code:x.code, name:x.name, start:x.s, end:x.e }));
+        }else rows = [];
+        return send(200, { rows });
       }
       if(op === 'get'){
-        if(typeof id !== 'string') return send(400, { error:'Missing id.' });
-        const r = await query(`select data from ${table} where id = $1`, [id]);
-        return send(200, { row:r.rows[0] ? r.rows[0].data : null });
+        if(table === 'settings') return send(200, { row:await settingsGet(f) });
+        if(table === 'photos'){
+          if(!isUuid(id)) return send(400, { error:'Missing id.' });
+          const r = await query('select image_data from scp.attachments where attachment_id = $1 and facility_id = $2', [id, f.facility_id]);
+          return send(200, { row:r.rows[0] ? { data:r.rows[0].image_data } : null });
+        }
+        return send(400, { error:'That table cannot be read this way.' });
       }
       if(op === 'put'){
         if(typeof id !== 'string' || !id || data == null || typeof data !== 'object') return send(400, { error:'Missing id or data.' });
-        await query(`insert into ${table} (id, data) values ($1, $2) on conflict (id) do update set data = excluded.data`, [id, JSON.stringify(data)]);
+        if(table === 'users') await usersPut(f, id, data);
+        else if(table === 'logs') await logsPut(f, id, data);
+        else if(table === 'assignments') await assignmentsPut(f, id, data);
+        else if(table === 'audit') await auditPut(f, data);
+        else if(table === 'settings'){ if(id !== 'config') return send(400, { error:'Unknown setting.' }); await settingsPut(f, data, profile); }
+        else if(table === 'photos') await photoPut(f, id, data);
+        else return send(403, { error:'That table is read-only.' });
         return send(200, { ok:true });
       }
       if(op === 'del'){
         if(typeof id !== 'string' || !id) return send(400, { error:'Missing id.' });
-        await query(`delete from ${table} where id = $1`, [id]);
+        if(table === 'users') await usersDel(f, id);
+        else if(table === 'logs'){ if(!isUuid(id)) return send(400, { error:'Bad run id.' }); await deleteRuns(f, id); }
+        else if(table === 'assignments') await assignmentsDel(f, id);
+        else if(table === 'photos'){ if(!isUuid(id)) return send(400, { error:'Bad photo id.' }); await query('delete from scp.attachments where attachment_id = $1 and facility_id = $2', [id, f.facility_id]); }
+        else return send(403, { error:'That record cannot be deleted.' });
         return send(200, { ok:true });
       }
       if(op === 'clear'){
         if(!CLEARABLE.includes(table)) return send(403, { error:'That table cannot be cleared.' });
-        await query(`delete from ${table}`);
+        if(table === 'logs') await deleteRuns(f, null);
+        else await query('delete from scp.attachments where facility_id = $1', [f.facility_id]);
         return send(200, { ok:true });
       }
       return send(400, { error:'Unknown operation.' });
     }catch(e){
+      if(e instanceof HttpError) return send(e.http, { error:e.message });
       console.error('db error', e && e.message);
       return send(500, { error:'Database error: ' + String((e && e.message) || e).slice(0, 160) });
     }
