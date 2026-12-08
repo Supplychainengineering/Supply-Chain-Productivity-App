@@ -11,7 +11,11 @@ const REMOTE = !!(API || SUPA);                                                 
 const LSP = 'scp:';
 function lsGet(k, d){ try{ const r = localStorage.getItem(LSP + k); return r ? JSON.parse(r) : d; }catch(e){ return d; } }
 function lsSet(k, v){ try{ localStorage.setItem(LSP + k, JSON.stringify(v)); }catch(e){ console.error('local save failed', e); } }
-function newId(p){ return p + Date.now().toString(36) + Math.random().toString(36).slice(2,6); }
+function newId(p){   // a standard unique id (UUID); the database stores these as uuid
+  if(window.crypto && crypto.randomUUID) return crypto.randomUUID();
+  return 'xxxxxxxx-xxxx-4xxx-yxxx-xxxxxxxxxxxx'.replace(/[xy]/g, c => { const r = Math.random() * 16 | 0; return (c === 'x' ? r : (r & 3 | 8)).toString(16); });
+}
+let HOSP = lsGet('hospital', '');   // hospital code chosen on the sign-in screen (Vercel + Neon mode)
 function esc(s){ return String(s == null ? '' : s).replace(/[&<>"']/g, c => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c])); }
 const el = id => document.getElementById(id);
 
@@ -70,13 +74,13 @@ const DEMO_ACCOUNTS = [
 ];
 
 /* ---------- shared data cache ---------- */
-const S = { users:[], logs:[], assignments:[], audit:[], config:normalizeConfig(null) };
+const S = { users:[], logs:[], assignments:[], audit:[], shifts:[], hospitals:[], config:normalizeConfig(null) };
 const sync = { error:'' };
 let ME = null;      // signed-in user (set by each page)
 let FLASH = null;
 function normalizeConfig(c){
   c = c || {};
-  return { over:c.over || {}, custom:c.custom || [], depts:c.depts || {}, customDepts:c.customDepts || [],
+  return { over:c.over || {}, custom:c.custom || [], depts:c.depts || {}, customDepts:c.customDepts || [], qrExtra:c.qrExtra || [],
            settings:Object.assign({}, DEFAULT_SETTINGS, c.settings || {}) };
 }
 
@@ -93,6 +97,23 @@ async function hashPin(name, pin){
 function pinOk(p){ return new RegExp('^\\d{' + S.config.settings.minPin + ',8}$').test(p); }
 function pinMsg(){ return 'PIN must be ' + S.config.settings.minPin + ' to 8 digits.'; }
 
+/* ---------- hospital choice (sign-in screens) ---------- */
+function hospitalPick(){
+  if(!API || !S.hospitals.length) return '';
+  if(S.hospitals.length === 1) return `<div class="mini" style="margin-bottom:10px;">Hospital: <b>${esc(S.hospitals[0].name)}</b></div>`;
+  return `<select id="hospPick" style="margin-bottom:10px;">${S.hospitals.map(h => `<option value="${esc(h.code)}" ${h.code === HOSP ? 'selected' : ''}>${esc(h.name)}</option>`).join('')}</select>`;
+}
+async function setHospital(code){ HOSP = code; lsSet('hospital', code); lastSig = ''; ME = null; await boot(); rerender(); }
+document.addEventListener('change', e => { if(e.target && e.target.id === 'hospPick') setHospital(e.target.value); });
+
+/* What the admin screen has built, in the shape the server stores in the activity tables. */
+function buildProfile(){
+  return {
+    departments:getDepartments().map(d => ({ code:d.id, name:d.name, enabled:d.enabled })),
+    activities:getActivities().map(a => ({ code:a.id, dept:a.dept, name:a.name, desc:a.desc || '', icon:a.icon || '', color:a.color || '', from:a.from || '', to:a.to || '', enabled:a.enabled, flow:a.flow })),
+  };
+}
+
 /* ---------- database layer ---------- */
 async function rest(method, path, body, headers){
   const key = CFG.SUPABASE_ANON_KEY;
@@ -104,8 +125,8 @@ async function rest(method, path, body, headers){
   return r.status === 204 ? null : r.json();
 }
 async function apiCall(body){
-  const r = await fetch(API, { method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify(body) });
-  if(!r.ok){ let t = ''; try{ const j = await r.json(); t = j.error || ''; }catch(e){} throw new Error(r.status + ' ' + t); }
+  const r = await fetch(API, { method:'POST', headers:{ 'Content-Type':'application/json' }, body:JSON.stringify(Object.assign({ hospital:HOSP }, body)) });
+  if(!r.ok){ let t = ''; try{ const j = await r.json(); t = j.error || ''; }catch(e){} throw new Error(t || ('Error ' + r.status)); }
   return r.json();
 }
 async function dbLoad(t){
@@ -141,7 +162,7 @@ async function dbLoadConfig(){
 }
 async function dbSaveConfig(cfg){
   if(!REMOTE){ lsSet('config', cfg); return; }
-  if(API){ await apiCall({ op:'put', table:'settings', id:'config', data:cfg }); return; }
+  if(API){ await apiCall({ op:'put', table:'settings', id:'config', data:cfg, profile:buildProfile() }); return; }
   await rest('POST', 'settings?on_conflict=id', [{ id:'config', data:cfg }], { Prefer:'resolution=merge-duplicates,return=minimal' });
 }
 
@@ -165,11 +186,11 @@ function audit(action, detail){
 
 /* ---------- loading, seeding, polling ---------- */
 async function fetchAll(){
-  const [users, logs, assignments, auditL, cfg] = await Promise.all([dbLoad('users'), dbLoad('logs'), dbLoad('assignments'), dbLoad('audit'), dbLoadConfig()]);
-  return { users, logs, assignments, audit:auditL, config:normalizeConfig(cfg) };
+  const [users, logs, assignments, auditL, cfg, shifts] = await Promise.all([dbLoad('users'), dbLoad('logs'), dbLoad('assignments'), dbLoad('audit'), dbLoadConfig(), API ? dbLoad('shifts') : []]);
+  return { users, logs, assignments, audit:auditL, shifts, fresh:!cfg, config:normalizeConfig(cfg) };
 }
 function applySnap(s){
-  S.users = s.users;
+  S.users = s.users; S.shifts = s.shifts || [];
   S.logs = s.logs.slice().sort((a,b) => b.completedAt - a.completedAt);
   S.assignments = s.assignments.slice().sort((a,b) => b.createdAt - a.createdAt);
   S.audit = s.audit.slice().sort((a,b) => b.at - a.at);
@@ -178,7 +199,14 @@ function applySnap(s){
 let lastSig = '';
 async function boot(){
   try{
+    if(API){
+      S.hospitals = (await apiCall({ op:'hospitals' })).rows;
+      if(!S.hospitals.some(h => h.code === HOSP)) HOSP = S.hospitals[0] ? S.hospitals[0].code : '';
+    }
     const snap = await fetchAll();
+    if(API && snap.fresh){   // first visit to this hospital: store the starting activities and steps in the database
+      try{ await dbSaveConfig(snap.config); snap.fresh = false; }catch(e){ sync.error = 'Could not set up the starting activities (' + (e.message || e) + ').'; }
+    }
     // Older local data kept plain PINs; convert them.
     for(const u of snap.users){ if(u.pin && !u.pinHash){ u.pinHash = await hashPin(u.name, u.pin); delete u.pin; await dbPut('users', u); } }
     if(!REMOTE && !snap.users.length){
@@ -388,11 +416,77 @@ function shrinkImage(file, max, q){
     r.readAsDataURL(file);
   });
 }
+/* ---------- camera scanning (html5-qrcode, loaded from vendor/html5-qrcode.min.js) ----------
+   Opens a full-screen camera view on top of the page. It lives outside the page's own
+   markup so the app redrawing itself never interrupts the camera. */
+function scanFormats(kind){
+  const F = window.Html5QrcodeSupportedFormats; if(!F) return undefined;
+  return kind === 'barcode'
+    ? [F.CODE_128, F.CODE_39, F.CODE_93, F.EAN_13, F.EAN_8, F.UPC_A, F.UPC_E, F.ITF, F.CODABAR, F.DATA_MATRIX, F.QR_CODE]
+    : [F.QR_CODE];
+}
+function openScanner(o){
+  const old = document.getElementById('scanOverlay'); if(old) old.remove();
+  const ov = document.createElement('div'); ov.id = 'scanOverlay'; ov.className = 'scan-overlay';
+  ov.innerHTML = `<div class="scan-sheet">
+    <div class="scan-title">${esc(o.title || 'Scan')}</div>
+    <div class="scan-sub">${o.kind === 'barcode' ? 'Hold the barcode inside the box.' : 'Point the camera at the QR code.'}</div>
+    <div id="scanReader" class="scan-reader"></div>
+    <div id="scanMsg" class="scan-msg"></div>
+    <div class="scan-manual"><input id="scanManual" type="text" placeholder="Or type the code" autocomplete="off"><button id="scanManualGo" class="btn sm">Use</button></div>
+    <div class="scan-links"><a id="scanTest">No camera? Use a test scan</a><a id="scanCancel">Cancel</a></div>
+  </div>`;
+  document.body.appendChild(ov);
+  let q = null, done = false;
+  const $ = id => ov.querySelector('#' + id);
+  const msg = (t, bad) => { const m = $('scanMsg'); m.textContent = t || ''; m.className = 'scan-msg' + (bad ? ' bad' : ''); };
+  async function close(){
+    if(q){ try{ if(q.isScanning) await q.stop(); }catch(e){} try{ q.clear(); }catch(e){} q = null; }
+    ov.remove();
+  }
+  async function finish(value){
+    if(done) return; value = String(value == null ? '' : value).trim(); if(!value) return; done = true;
+    try{ if(navigator.vibrate) navigator.vibrate(60); }catch(e){}
+    await close(); o.onValue(value);
+  }
+  async function cancel(){ if(done) return; done = true; await close(); if(o.onCancel) o.onCancel(); }
+  $('scanCancel').onclick = cancel;
+  $('scanTest').onclick = () => finish(o.test ? o.test() : 'TEST-' + Date.now());
+  $('scanManualGo').onclick = () => { const v = $('scanManual').value.trim(); if(!v){ msg('Type the code first.', true); return; } finish(v); };
+  $('scanManual').addEventListener('keydown', e => { if(e.key === 'Enter') $('scanManualGo').click(); });
+  (async () => {
+    if(!window.Html5Qrcode){ msg('The scanner could not load. Type the code instead.', true); return; }
+    if(!window.isSecureContext || !navigator.mediaDevices || !navigator.mediaDevices.getUserMedia){ msg('The camera needs a secure (https) page. Type the code instead.', true); return; }
+    try{
+      q = new Html5Qrcode('scanReader', { formatsToSupport:scanFormats(o.kind), verbose:false, useBarCodeDetectorIfSupported:true });
+      const wide = o.kind === 'barcode';
+      await q.start({ facingMode:'environment' },
+        { fps:10, videoConstraints:{ facingMode:'environment', width:{ ideal:1280 }, height:{ ideal:720 } }, qrbox:(vw, vh) => wide ? { width:Math.floor(vw * 0.92), height:Math.floor(vh * 0.55) } : (m => ({ width:m, height:m }))(Math.floor(Math.min(vw, vh) * 0.92)) },
+        text => finish(text), () => {});
+      msg('Looking for a code…');
+    }catch(e){
+      q = null;
+      const n = String((e && (e.name || e.message)) || e);
+      msg(/NotAllowed|Permission|denied/i.test(n) ? 'Camera access is blocked. Allow the camera for this site in your browser settings, or type the code below.'
+        : /NotFound|Devices|OverconstrainedError/i.test(n) ? 'No camera was found. Type the code below.'
+        : 'The camera could not start (' + n.slice(0, 60) + '). Type the code below.', true);
+    }
+  })();
+}
+
 const FlowActions = {
   flScan(run, d, ctx){
     if(run.scanning) return;
-    const s = run.flow[run.i]; run.scanning = true; ctx.render();
-    setTimeout(() => { run.scanning = false; flowAdvance(run, ctx, { value:simScan(run, s) }); }, 1100);
+    const s = run.flow[run.i];
+    if(run.act.id === 'preview'){                      // the admin screen's preview never opens the camera
+      run.scanning = true; ctx.render();
+      setTimeout(() => { run.scanning = false; flowAdvance(run, ctx, { value:simScan(run, s) }); }, 1100);
+      return;
+    }
+    run.scanning = true; ctx.render();
+    openScanner({ kind:s.kind, title:flowText(run, s.label), test:() => simScan(run, s),
+      onValue:v => { run.scanning = false; flowAdvance(run, ctx, { value:v }); },
+      onCancel:() => { run.scanning = false; ctx.render(); } });
   },
   flPress(run, d, ctx){ flowAdvance(run, ctx, { value:'' }); },
   flPick(run, d, ctx){ const s = run.flow[run.i]; flowAdvance(run, ctx, { value:s.options[+d.id] }); },
@@ -447,8 +541,8 @@ function flowView(run){
   let body = '', left = false;
   if(s.type === 'scan'){
     body = `<div class="scan-frame">${corners}${run.scanning ? '<div class="scan-line"></div>' : `<span style="font-size:32px; opacity:.4;">${s.kind === 'barcode' ? '▤' : '▦'}</span>`}</div>
-      <button class="scan-btn" data-do="flScan" ${run.scanning ? 'disabled' : ''}>${run.scanning ? 'Scanning…' : 'Simulate scan'}</button>
-      <div class="ghost-note">Scanning is simulated in this version. Tap the button to record a scan.</div>`;
+      <button class="scan-btn" data-do="flScan" ${run.scanning ? 'disabled' : ''}>${run.scanning ? 'Scanning…' : (run.act.id === 'preview' ? 'Simulate scan' : '📷 Scan with camera')}</button>
+      <div class="ghost-note">${run.act.id === 'preview' ? 'In the preview a scan is simulated. Workers use their phone camera.' : 'The first time, your phone asks to use the camera. Tap Allow.'}</div>`;
   } else if(s.type === 'button'){
     body = `<button class="scan-btn" data-do="flPress">${esc(flowText(run, s.btn) || 'Done')}</button>`;
   } else if(s.type === 'text'){

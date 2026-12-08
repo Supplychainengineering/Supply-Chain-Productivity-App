@@ -10,6 +10,7 @@
 </head>
 <body>
 <div id="root"></div>
+<script src="vendor/html5-qrcode.min.js"></script>
 <script src="config.js"></script>
 <script src="shared.js"></script>
 <script>
@@ -46,12 +47,14 @@ function completeTask(run){
   const a = run.act, d = deptById(a.dept), now = Date.now(), logId = newId('l');
   const entry = {
     id:logId, employee:ME.name, userId:ME.id, department:d ? d.name : '',
-    activity:a.name, color:a.color, from:a.from, to:a.to,
+    activityId:a.id, activity:a.name, color:a.color, from:a.from, to:a.to,
     startedAt:run.startTime, completedAt:now, durationMs:now - run.startTime,
     assignmentId:st.assignmentId || null,
     steps:run.vals.map(v => {
-      const o = { type:v.type, label:v.label, value:v.value || '', secs:v.secs, at:v.at };
+      const o = { sid:v.id, type:v.type, label:v.label, value:v.value || '', secs:v.secs, at:v.at };
       if(v.key) o.key = v.key;
+      if(v.num != null) o.num = v.num;
+      if(v.skipped) o.skipped = true;
       if(v.photo){ o.photoId = newId('p'); savePhoto(o.photoId, logId, v.photo); }
       return o;
     }),
@@ -74,6 +77,7 @@ function loginView(){
       <div class="brand" style="margin-bottom:28px;"><span class="brand-mark"></span>${esc(appName())}</div>
       <h1>Sign in</h1>
       <p>Enter your name and PIN to start your shift.</p>
+      ${hospitalPick()}
       <input type="text" id="loginName" placeholder="Name" value="${esc(st.loginName)}" autocomplete="off">
       <input type="password" id="loginPin" inputmode="numeric" placeholder="PIN" style="margin-top:10px;" autocomplete="off">
       ${st.loginError ? `<div class="err">${esc(st.loginError)}</div>` : ''}
@@ -258,7 +262,7 @@ const A = {
   assign(){
     const op = userById(el('as_op').value), a = actById(el('as_act').value);
     if(!op || !a){ flash('Pick an operator and an activity.', true); render(); return; }
-    put('assignments', { id:newId('a'), activityId:a.id, operatorId:op.id, operatorName:op.name, assignedBy:ME.name,
+    put('assignments', { id:newId('a'), activityId:a.id, operatorId:op.id, operatorName:op.name, assignedBy:ME.name, assignedById:ME.id,
       note:el('as_note').value.trim(), priority:el('as_pri').value, status:'assigned', createdAt:Date.now() });
     flash('Assigned “' + a.name + '” to ' + op.name + '.'); render();
   },

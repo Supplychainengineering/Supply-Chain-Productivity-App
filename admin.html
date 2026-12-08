@@ -10,6 +10,7 @@
 </head>
 <body class="admin">
 <div id="root"></div>
+<script src="vendor/qrcode.js"></script>
 <script src="config.js"></script>
 <script src="shared.js"></script>
 <script>
@@ -32,12 +33,13 @@ function loginView(){
     <div class="id-wrap">
       <div class="brand" style="margin-bottom:28px;"><span class="brand-mark"></span>${esc(appName())} · Admin</div>
       <h1>Administrator sign-in</h1>
-      <p>Manage users, activities, departments and settings for the whole app.</p>
+      <p>Manage users, activities, departments and settings for your hospital.</p>
+      ${hospitalPick()}
       <input type="text" id="loginName" placeholder="Name" value="${esc(st.loginName)}" autocomplete="off">
       <input type="password" id="loginPin" inputmode="numeric" placeholder="PIN" style="margin-top:10px;" autocomplete="off">
       ${st.loginError ? `<div class="err">${esc(st.loginError)}</div>` : ''}
       <button class="primary-btn" data-do="login" ${st.busy ? 'disabled' : ''}>${st.busy ? 'Checking…' : 'Sign in'}</button>
-      ${!REMOTE ? `<div class="demo-box">Demo mode: sign in as <b>Admin</b> with PIN <b>9999</b>. Data stays in this browser only.</div>` : (API ? `<div class="demo-box">MVP demo: sign in as <b>Admin</b>. The PIN is <b>9999</b> unless the ADMIN_PIN setting was changed in Vercel.</div>` : '')}
+      ${!REMOTE ? `<div class="demo-box">Demo mode: sign in as <b>Admin</b> with PIN <b>9999</b>. Data stays in this browser only.</div>` : (API ? `<div class="demo-box">MVP demo: sign in as <b>Admin</b>. The PIN is <b>9999</b>.</div>` : '')}
       ${REMOTE && !S.users.length && !sync.error ? `<div class="err">No users exist yet. ${API ? 'The database may still be starting. Reload in a few seconds.' : 'Run supabase-setup.sql first (it creates the first Admin).'}</div>` : ''}
     </div>`;
 }
@@ -74,6 +76,7 @@ function configHub(){
       ${tile('activities', '🧩', 'Activities', `${acts.filter(a => a.enabled).length} of ${acts.length} enabled`, 'var(--casecart)')}
       ${tile('departments', '🏢', 'Departments', `${deps.filter(d => d.enabled).length} active of ${deps.length}`, 'var(--instruments)')}
       ${tile('settings', '⚙️', 'App settings', 'Name, work rules, PINs', 'var(--replenish)')}
+      ${tile('qr', '🔳', 'QR codes', `${qrLocations().length} locations to print`, 'var(--putaway)')}
       ${tile('data', '🗂', 'Run data & audit', `${S.logs.length} records · ${S.audit.length} changes logged`, 'var(--expiry)')}
     </div>
     <div class="sec-title">Quick add</div>
@@ -88,6 +91,10 @@ function userForm(){
     <label class="f" style="margin-top:0;">Name</label><input type="text" id="u_name" placeholder="e.g. R. Johnson">
     <label class="f">Role</label><select id="u_role"><option value="operator">Operator</option><option value="supervisor">Supervisor</option><option value="admin">Administrator</option></select>
     <label class="f">PIN (${S.config.settings.minPin} to 8 digits)</label><input type="text" id="u_pin" inputmode="numeric" maxlength="8" placeholder="e.g. 482915">
+    ${API ? `<label class="f">Employee / badge number (optional)</label><input type="text" id="u_emp" placeholder="e.g. E1042">
+    <label class="f">Email (optional)</label><input type="email" id="u_email" placeholder="name@hospital.org">
+    <label class="f">Shift</label><select id="u_shift"><option value="">Not set</option>${S.shifts.map(s => `<option value="${esc(s.code)}">${esc(s.name)} (${esc(s.start)}–${esc(s.end)})</option>`).join('')}</select>
+    <label class="f">Hire date (optional)</label><input type="date" id="u_hire">` : ''}
     <div class="btn-row"><button class="btn primary" data-do="saveNewUser">Create user</button><button class="btn" data-do="cancelUser">Cancel</button></div>
   </div>`;
 }
@@ -102,7 +109,9 @@ function usersSection(){
       return `<div class="panel" style="padding:11px 14px; ${u.active ? '' : 'opacity:.55;'}">
         <div class="row"><div class="grow"><div style="font-weight:600; font-size:13.5px;">${esc(u.name)}${self ? ' <span class="mini">(you)</span>' : ''}${u.active ? '' : ' <span class="mini">(inactive)</span>'}</div>
           <select data-change="setRole" data-id="${u.id}" style="margin-top:6px; padding:7px 10px; font-size:13px;" ${self ? 'disabled' : ''}>
-            ${Object.keys(ROLE_LABEL).map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${ROLE_LABEL[r]}</option>`).join('')}</select></div>
+            ${Object.keys(ROLE_LABEL).map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${ROLE_LABEL[r]}</option>`).join('')}</select>
+          ${API && S.shifts.length ? `<select data-change="setShift" data-id="${u.id}" style="margin:6px 0 0 6px; padding:7px 10px; font-size:13px;"><option value="">No shift</option>${S.shifts.map(s => `<option value="${esc(s.code)}" ${u.shift === s.code ? 'selected' : ''}>${esc(s.name)} shift</option>`).join('')}</select>` : ''}
+          ${(u.employeeId || u.email || u.hireDate) ? `<div class="mini" style="margin-top:6px;">${[u.employeeId && 'Badge ' + esc(u.employeeId), u.email && esc(u.email), u.hireDate && 'Hired ' + esc(u.hireDate)].filter(Boolean).join(' · ')}</div>` : ''}</div>
           <div style="display:flex; flex-direction:column; gap:6px; align-items:flex-end;">
             <button class="tog ${u.active ? 'on' : ''}" data-do="toggleUser" data-id="${u.id}" title="Active" ${self ? 'disabled style="opacity:.4"' : ''}></button>
             <div style="display:flex; gap:6px;"><button class="btn sm" data-do="resetPin" data-id="${u.id}">Reset PIN</button>
@@ -241,6 +250,33 @@ function departmentsSection(){
   </div>`;
 }
 
+/* ----- QR codes for locations ----- */
+function qrLocations(){
+  const set = [];
+  getActivities().forEach(a => [a.from, a.to].forEach(x => { x = String(x || '').trim(); if(x && !set.includes(x)) set.push(x); }));
+  (S.config.qrExtra || []).forEach(x => { if(x && !set.includes(x)) set.push(x); });
+  return set;
+}
+function qrSvg(text){
+  try{
+    qrcode.stringToBytes = qrcode.stringToBytesFuncs['UTF-8'];
+    const q = qrcode(0, 'M'); q.addData(text); q.make();
+    return q.createSvgTag({ cellSize:4, margin:2, scalable:true });
+  }catch(e){ return '<div class="mini" style="color:#900;">Too long for a QR code</div>'; }
+}
+function qrSection(){
+  const locs = qrLocations(), extra = S.config.qrExtra || [];
+  return `<div class="screen">${cfgHeader('QR codes')}
+    <div class="mini" style="margin-bottom:10px;">Print these and stick one at each place. When a worker scans a code, the app records exactly the text under it. Places come from your activities' start and end points; add more below.</div>
+    ${flashHtml()}
+    <div class="panel"><label class="f" style="margin-top:0;">Add another place</label>
+      <input type="text" id="qr_new" placeholder="e.g. Core · Bin Row 4">
+      <div class="btn-row"><button class="btn primary" data-do="qrAdd">Add</button><button class="btn" data-do="qrPrint">🖨 Print this page</button></div></div>
+    <div id="qrPrintArea"><div class="qr-grid">${locs.map(l => `<div class="qr-card">${qrSvg(l)}<div class="qr-name">${esc(l)}</div>
+      ${extra.includes(l) ? `<a class="no-print" data-do="qrDel" data-id="${esc(l)}" style="font-size:11px; color:#666; text-decoration:underline; cursor:pointer;">remove</a>` : ''}</div>`).join('') || '<div class="mini">No places yet.</div>'}</div></div>
+  </div>`;
+}
+
 /* ----- app settings ----- */
 function settingsSection(){
   const s = S.config.settings;
@@ -314,6 +350,7 @@ function configView(){
     case 'departments': return departmentsSection();
     case 'settings': return settingsSection();
     case 'data': return dataSection();
+    case 'qr': return qrSection();
     default: return configHub();
   }
 }
@@ -353,6 +390,16 @@ const A = {
   quickAct(){ clearEditing(); st.section = 'activities'; st.addAct = true; openActForm(null); render(); },
   quickDept(){ clearEditing(); st.section = 'departments'; st.addDept = true; render(); },
 
+  /* QR codes */
+  qrAdd(){
+    const v = el('qr_new').value.trim();
+    if(!v){ flash('Type the place name first.', true); render(); return; }
+    if(qrLocations().includes(v)){ flash('That place is already listed.', true); render(); return; }
+    S.config.qrExtra = (S.config.qrExtra || []).concat(v); saveConfig(); audit('Added QR location', v); flash('Added.'); render();
+  },
+  qrDel(d){ S.config.qrExtra = (S.config.qrExtra || []).filter(x => x !== d.id); saveConfig(); audit('Removed QR location', d.id); render(); },
+  qrPrint(){ window.print(); },
+
   /* users */
   toggleAddUser(){ st.addUser = !st.addUser; render(); },
   cancelUser(){ st.addUser = false; render(); },
@@ -362,6 +409,13 @@ const A = {
     if(!pinOk(pin)){ flash(pinMsg(), true); render(); return; }
     if(S.users.some(u => u.name.toLowerCase() === name.toLowerCase())){ flash('That name is already in use.', true); render(); return; }
     const u = { id:newId('u'), name, role, active:true, pinHash:await hashPin(name, pin) };
+    if(API){
+      const g = id => { const x = el(id); return x ? x.value.trim() : ''; };
+      if(g('u_emp')) u.employeeId = g('u_emp');
+      if(g('u_email')) u.email = g('u_email');
+      if(g('u_shift')) u.shift = g('u_shift');
+      if(g('u_hire')) u.hireDate = g('u_hire');
+    }
     put('users', u); audit('Created user', name + ' (' + ROLE_LABEL[role] + ')');
     st.addUser = false; flash('User “' + name + '” created. They can sign in now.'); render();
   },
@@ -379,7 +433,10 @@ const A = {
   },
   delUser(d){
     const u = userById(d.id); if(!u || u.id === ME.id) return;
-    if(!confirm('Delete user ' + u.name + '? Their past run records stay in the data.')) return;
+    if(S.logs.some(l => l.userId === u.id) || S.assignments.some(a => a.operatorId === u.id || a.assignedById === u.id) || S.audit.some(a => a.by === u.name)){
+      flash(u.name + ' has recorded activity, so the account cannot be deleted. Switch them to inactive instead.', true); render(); return;
+    }
+    if(!confirm('Delete user ' + u.name + '?')) return;
     del('users', u.id); audit('Deleted user', u.name); render();
   },
 
@@ -490,7 +547,7 @@ const A = {
     const u = userById(el('e_emp').value), a = actById(el('e_act').value), mins = parseFloat(el('e_min').value), when = new Date(el('e_when').value).getTime();
     if(!u || !a || isNaN(mins) || mins < 0 || isNaN(when)){ flash('Check the employee, activity, minutes and time.', true); render(); return; }
     const before = l.employee + ', ' + l.activity + ', ' + fmtDuration(l.durationMs), dept = deptById(a.dept);
-    Object.assign(l, { employee:u.name, userId:u.id, activity:a.name, color:a.color, department:dept ? dept.name : l.department,
+    Object.assign(l, { employee:u.name, userId:u.id, activityId:a.id, editedBy:ME.id, activity:a.name, color:a.color, department:dept ? dept.name : l.department,
       from:a.from, to:a.to, durationMs:Math.round(mins*60000), completedAt:when, edited:true });
     l.startedAt = l.completedAt - l.durationMs;
     put('logs', l); audit('Edited run', 'was: ' + before + ' → now: ' + l.employee + ', ' + l.activity + ', ' + fmtDuration(l.durationMs));
@@ -500,7 +557,7 @@ const A = {
     const u = userById(el('e_emp').value), a = actById(el('e_act').value), mins = parseFloat(el('e_min').value), when = new Date(el('e_when').value).getTime();
     if(!u || !a || isNaN(mins) || mins < 0 || isNaN(when)){ flash('Check the employee, activity, minutes and time.', true); render(); return; }
     const dept = deptById(a.dept), dur = Math.round(mins*60000);
-    put('logs', { id:newId('l'), employee:u.name, userId:u.id, department:dept ? dept.name : '', activity:a.name, color:a.color,
+    put('logs', { id:newId('l'), employee:u.name, userId:u.id, department:dept ? dept.name : '', activityId:a.id, activity:a.name, color:a.color,
       from:a.from, to:a.to, startedAt:when - dur, completedAt:when, durationMs:dur, manual:true });
     S.logs.sort((x,y) => y.completedAt - x.completedAt);
     audit('Added manual run', u.name + ', ' + a.name + ', ' + fmtDuration(dur)); st.addLog = false; flash('Entry added.'); render();
@@ -561,6 +618,10 @@ rootEl.addEventListener('change', e => {
     const u = userById(t.dataset.id); if(!u || u.id === ME.id) return;
     const old = u.role; u.role = t.value; put('users', u);
     audit('Changed role', u.name + ': ' + ROLE_LABEL[old] + ' → ' + ROLE_LABEL[u.role]); render();
+  } else if(t.dataset.change === 'setShift'){
+    const u = userById(t.dataset.id); if(!u) return;
+    if(t.value) u.shift = t.value; else delete u.shift;
+    put('users', u); audit('Changed shift', u.name + ': ' + (t.value || 'none')); render();
   } else if(t.dataset.change === 'setMinPin'){
     S.config.settings.minPin = parseInt(t.value, 10); saveConfig(); audit('Changed minimum PIN length', t.value + ' digits'); flash('Minimum PIN length saved.'); render();
   }

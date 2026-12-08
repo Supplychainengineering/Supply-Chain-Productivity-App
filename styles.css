@@ -217,3 +217,29 @@
   .pool-btn .pi{font-size:20px;}
   .pool-btn b{font-size:13px; font-weight:600;}
   .pool-btn small{font-size:11px; color:var(--text-dim); line-height:1.4;}
+
+  /* camera scanner */
+  .scan-overlay{position:fixed; inset:0; z-index:1000; background:rgba(4,12,22,.94); display:flex; align-items:flex-start; justify-content:center; overflow:auto; padding:18px;}
+  .scan-sheet{width:100%; max-width:440px; margin-top:6px;}
+  .scan-title{font-family:'Space Grotesk'; font-weight:700; font-size:18px; margin-bottom:2px;}
+  .scan-sub{color:var(--text-dim); font-size:13px; margin-bottom:12px;}
+  .scan-reader{width:100%; min-height:240px; border-radius:14px; overflow:hidden; background:#0A1826; border:1px solid var(--line);}
+  .scan-msg{min-height:20px; margin:10px 0 4px; font-size:13px; color:var(--text-dim);}
+  .scan-msg.bad{color:#FFB4A8;}
+  .scan-manual{display:flex; gap:8px; margin-top:6px;}
+  .scan-manual input{flex:1;}
+  .scan-links{display:flex; justify-content:space-between; margin-top:16px; font-size:13px;}
+  .scan-links a{color:var(--text-dim); text-decoration:underline; cursor:pointer;}
+  /* printable QR sheet */
+  .qr-grid{display:grid; grid-template-columns:repeat(auto-fill,minmax(150px,1fr)); gap:12px;}
+  .qr-card{background:#fff; color:#000; border-radius:10px; padding:10px; text-align:center; break-inside:avoid;}
+  .qr-card svg{width:100%; height:auto; display:block;}
+  .qr-card .qr-name{font-size:12px; font-weight:700; margin-top:4px; word-break:break-word;}
+  @media print{
+    .no-print{display:none !important;}
+    body *{visibility:hidden;}
+    #qrPrintArea, #qrPrintArea *{visibility:visible;}
+    #qrPrintArea{position:absolute; left:0; top:0; width:100%;}
+    .qr-grid{grid-template-columns:repeat(3,1fr);}
+    .qr-card{border:1px solid #999;}
+  }
