@@ -77,7 +77,7 @@ function createHandler(query){
   function ensure(){
     if(!ready) ready = (async () => {
       let r;
-      try{ r = await query('select count(*)::int as n from scp.facilities'); await query('select 1 from scp.activity_departments limit 1'); }
+      try{ r = await query('select count(*)::int as n from scp.facilities'); }
       catch(e){
         if(e && e.code === '42P01') throw new HttpError(500, 'The database tables are not set up yet. In Neon, open the SQL Editor and run the file schema_core.sql once, then reload.');
         throw e;
@@ -102,10 +102,13 @@ function createHandler(query){
     const r = await query('select user_id from scp.users where home_facility_id = $1 and lower(username) = lower($2)', [f.facility_id, String(name)]);
     return r.rows[0] ? r.rows[0].user_id : null;
   }
-  async function activityByCode(f, code){
+  // An activity can be set up differently in each department: one row per (department, code).
+  // deptCode picks the department the worker was in; without it the first active row wins.
+  async function activityByCode(f, code, deptCode){
     const r = await query(`select a.activity_id, a.department_id, a.current_version_id, a.name
       from scp.activities a join scp.departments d on d.department_id = a.department_id
-      where d.facility_id = $1 and a.code = $2`, [f.facility_id, String(code || '')]);
+      where d.facility_id = $1 and a.code = $2
+      order by (d.code = $3) desc, a.active desc, d.sort_order limit 1`, [f.facility_id, String(code || ''), String(deptCode || '')]);
     return r.rows[0] || null;
   }
   async function locationId(f, name, deptId){
@@ -275,25 +278,22 @@ function createHandler(query){
     const locId = {};
     locs.forEach(l => { locId[l.qr_code] = l.location_id; });
     const needLoc = async (name, dept) => { name = clean(name); if(!name) return null; if(!locId[name]) locId[name] = await locationId(f, name, deptId[dept]); return locId[name]; };
-    const existing = (await query(`select a.activity_id, a.code, a.department_id, a.name, a.description, a.icon, a.color, a.active, a.sort_order,
+    const existing = (await query(`select a.activity_id, a.code, d.code as dept_code, a.department_id, a.name, a.description, a.icon, a.color, a.active, a.sort_order,
         a.default_from_location_id, a.default_to_location_id, a.current_version_id
       from scp.activities a join scp.departments d on d.department_id = a.department_id where d.facility_id = $1`, [f.facility_id])).rows;
-    const stepRows = (await query(`select a.code, v.version_id, s.position, s.step_type, s.label, s.hint, s.required, s.params
+    const stepRows = (await query(`select a.code, d.code as dept_code, v.version_id, s.position, s.step_type, s.label, s.hint, s.required, s.params
       from scp.activities a join scp.departments d on d.department_id = a.department_id
       join scp.activity_versions v on v.activity_id = a.activity_id and v.status = 'published'
-      join scp.activity_steps s on s.version_id = v.version_id where d.facility_id = $1 order by a.code, s.position`, [f.facility_id])).rows;
+      join scp.activity_steps s on s.version_id = v.version_id where d.facility_id = $1 order by d.code, a.code, s.position`, [f.facility_id])).rows;
     const published = {};
-    stepRows.forEach(s => { (published[s.code] = published[s.code] || []).push(s); });
-    const adRows = (await query(`select ad.activity_id, ad.department_id from scp.activity_departments ad
-      join scp.departments d on d.department_id = ad.department_id where d.facility_id = $1`, [f.facility_id])).rows;
+    stepRows.forEach(s => { const k = s.dept_code + '|' + s.code; (published[k] = published[k] || []).push(s); });
 
     for(let i = 0; i < acts.length; i++){
-      const a = acts[i], code = String(a.code);
-      const dcodes = (Array.isArray(a.depts) && a.depts.length ? a.depts : [a.dept]).map(String);
-      dcodes.forEach(c => { if(!deptId[c]) throw bad('Activity “' + (a.name || code) + '” is in a department that does not exist.'); });
-      const fromId = await needLoc(a.from, dcodes[0]), toId = await needLoc(a.to, dcodes[0]);
-      const f1 = { dept:deptId[dcodes[0]], name:String(a.name || code), desc:clean(a.desc), icon:clean(a.icon), color:clean(a.color), active:a.enabled !== false, ord:i + 1, from:fromId, to:toId };
-      let ex = existing.find(x => x.code === code), actId, curVer;
+      const a = acts[i], code = String(a.code), dcode = String(a.dept);     // one entry per (activity, department)
+      if(!deptId[dcode]) throw bad('Activity “' + (a.name || code) + '” is in a department that does not exist.');
+      const fromId = await needLoc(a.from, dcode), toId = await needLoc(a.to, dcode);
+      const f1 = { dept:deptId[dcode], name:String(a.name || code), desc:clean(a.desc), icon:clean(a.icon), color:clean(a.color), active:a.enabled !== false, ord:i + 1, from:fromId, to:toId };
+      let ex = existing.find(x => x.code === code && x.dept_code === dcode), actId, curVer;
       if(!ex){
         const r = await query(`insert into scp.activities (department_id, code, name, description, icon, color, default_from_location_id, default_to_location_id, sort_order, active)
           values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10) returning activity_id`, [f1.dept, code, f1.name, f1.desc, f1.icon, f1.color, f1.from, f1.to, f1.ord, f1.active]);
@@ -306,15 +306,11 @@ function createHandler(query){
             default_from_location_id=$9, default_to_location_id=$10 where activity_id=$1`, [actId, f1.dept, f1.name, f1.desc, f1.icon, f1.color, f1.active, f1.ord, f1.from, f1.to]);
         }
       }
-      // departments: the first is the main one; every ticked department gets a row in activity_departments
-      const want = dcodes.map(c => deptId[c]), have = adRows.filter(x => x.activity_id === actId).map(x => x.department_id);
-      for(const did of want){ if(!have.includes(did)) await query('insert into scp.activity_departments (activity_id, department_id) values ($1,$2) on conflict do nothing', [actId, did]); }
-      if(have.some(did => !want.includes(did))) await query('delete from scp.activity_departments where activity_id = $1 and not (department_id = any($2::uuid[]))', [actId, '{' + want.join(',') + '}']);
       // steps: write a new published version only when they changed
       const flow = Array.isArray(a.flow) ? a.flow : [];
       const incoming = flow.map(splitStep);
       const canonIn = stable(incoming.map(s => joinStep(s)));
-      const canonOld = stable((published[code] || []).map(joinStep));
+      const canonOld = stable((published[dcode + '|' + code] || []).map(joinStep));
       if(canonIn !== canonOld && incoming.length){
         await query("update scp.activity_versions set status = 'retired' where activity_id = $1 and status = 'published'", [actId]);
         const nv = await query('select coalesce(max(version_no), 0) + 1 as n from scp.activity_versions where activity_id = $1', [actId]);
@@ -330,8 +326,8 @@ function createHandler(query){
       }
     }
     // activities that were deleted in the admin screen stay in the database (history points to them) but are switched off
-    const codes = acts.map(a => String(a.code));
-    for(const ex of existing){ if(!codes.includes(ex.code) && ex.active) await query('update scp.activities set active = false where activity_id = $1', [ex.activity_id]); }
+    const keys = acts.map(a => String(a.dept) + '|' + String(a.code));
+    for(const ex of existing){ if(!keys.includes(ex.dept_code + '|' + ex.code) && ex.active) await query('update scp.activities set active = false where activity_id = $1', [ex.activity_id]); }
   }
 
   /* ================= runs (the app calls them "logs") ================= */
@@ -375,7 +371,7 @@ function createHandler(query){
   async function logsPut(f, id, d){
     if(!isUuid(id)) throw bad('Bad run id.');
     if(!isUuid(d.userId)) throw bad('A run needs the user who did it.');
-    const act = await activityByCode(f, d.activityId);
+    const act = await activityByCode(f, d.activityId, d.departmentId);
     if(!act) throw bad('That activity is not in the database yet. Open the admin site and save the activities once.');
     const u = await query('select user_id, username, shift_id from scp.users where user_id = $1 and home_facility_id = $2', [d.userId, f.facility_id]);
     if(!u.rows[0]) throw new HttpError(403, 'That user belongs to another hospital.');
@@ -383,12 +379,7 @@ function createHandler(query){
     const started = Number(d.startedAt), done = Number(d.completedAt);
     if(!isFinite(started) || !isFinite(done) || done < started) throw bad('The run times are not valid.');
     const fromId = await locationId(f, d.from, act.department_id), toId = await locationId(f, d.to, act.department_id);
-    let deptId = act.department_id;                      // the department the worker started it from (must be one the activity belongs to)
-    if(d.departmentId){
-      const dr = await query(`select d.department_id from scp.departments d join scp.activity_departments ad on ad.department_id = d.department_id
-        where d.facility_id = $1 and d.code = $2 and ad.activity_id = $3`, [f.facility_id, String(d.departmentId), act.activity_id]);
-      if(dr.rows[0]) deptId = dr.rows[0].department_id;
-    }
+    const deptId = act.department_id;                    // the (activity, department) row the worker ran
     const old = await query('select run_id, user_id, activity_id, from_location_id, to_location_id, started_at, completed_at from scp.runs where run_id = $1 and facility_id = $2', [id, f.facility_id]);
 
     if(old.rows[0]){                                           // an edit: change the run, keep the original in run_adjustments
