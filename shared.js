@@ -55,7 +55,9 @@ const ACTIVITIES_BASE = [
     from:'Core · OR Hallway', to:'Storeroom · Returns Area', verb:'Process unused item returns',
     checklist:['Unused items identified','Inspected for reuse eligibility','Returned to storeroom stock'] },
 ];
-ACTIVITIES_BASE.forEach(a => a.dept = 'nursing');
+ACTIVITIES_BASE.forEach(a => { a.dept = 'nursing'; a.depts = ['nursing']; });   // an activity can belong to several departments (depts); dept is the first one
+function deptsOf(a){ return Array.isArray(a.depts) && a.depts.length ? a.depts : [a.dept]; }
+function inDept(a, id){ return deptsOf(a).includes(id); }
 
 const DEPARTMENTS_BASE = [
   { id:'or',        name:'OR / Procedural Area', icon:'🏥', color:'var(--instruments)', desc:'Operating rooms & procedural areas' },
@@ -110,7 +112,7 @@ document.addEventListener('change', e => { if(e.target && e.target.id === 'hospP
 function buildProfile(){
   return {
     departments:getDepartments().map(d => ({ code:d.id, name:d.name, enabled:d.enabled })),
-    activities:getActivities().map(a => ({ code:a.id, dept:a.dept, name:a.name, desc:a.desc || '', icon:a.icon || '', color:a.color || '', from:a.from || '', to:a.to || '', enabled:a.enabled, flow:a.flow })),
+    activities:getActivities().map(a => ({ code:a.id, dept:a.dept, depts:deptsOf(a), name:a.name, desc:a.desc || '', icon:a.icon || '', color:a.color || '', from:a.from || '', to:a.to || '', enabled:a.enabled, flow:a.flow })),
   };
 }
 
@@ -265,6 +267,7 @@ function getActivities(){
   const base = ACTIVITIES_BASE.map(a => {
     const o = S.config.over[a.id] || {};
     const m = Object.assign({}, a, o);
+    m.depts = Array.isArray(o.depts) && o.depts.length ? o.depts : (o.dept ? [o.dept] : a.depts); m.dept = m.depts[0];
     m.enabled = o.enabled !== false; m.base = true;
     if(o.from || o.to) m.desc = short(m.from) + ' → ' + short(m.to);
     m.flow = (o.flow && o.flow.length) ? o.flow : defaultFlow(m);
@@ -272,6 +275,7 @@ function getActivities(){
   });
   const custom = S.config.custom.map(c => {
     const m = Object.assign({ scanType:null, base:false, enabled:true, verb:'Complete this task' }, c, { desc:short(c.from) + ' → ' + short(c.to) });
+    m.depts = Array.isArray(c.depts) && c.depts.length ? c.depts : [c.dept]; m.dept = m.depts[0];
     m.flow = (c.flow && c.flow.length) ? c.flow : defaultFlow(m);
     return m;
   });
@@ -607,7 +611,7 @@ function syncBanner(){
 function actOptions(selectedId, enabledOnly){
   const acts = getActivities().filter(a => !enabledOnly || a.enabled);
   return getDepartments().map(d => {
-    const g = acts.filter(a => a.dept === d.id);
+    const g = acts.filter(a => inDept(a, d.id));
     if(!g.length) return '';
     return `<optgroup label="${esc(d.name)}">${g.map(a => `<option value="${a.id}" ${a.id === selectedId ? 'selected' : ''}>${a.icon} ${esc(a.name)}</option>`).join('')}</optgroup>`;
   }).join('');

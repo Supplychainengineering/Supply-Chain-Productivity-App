@@ -44,9 +44,9 @@ function startActivity(act, assignmentId){
   render();
 }
 function completeTask(run){
-  const a = run.act, d = deptById(a.dept), now = Date.now(), logId = newId('l');
+  const a = run.act, deptId = (st.department && inDept(a, st.department)) ? st.department : a.dept, d = deptById(deptId), now = Date.now(), logId = newId('l');
   const entry = {
-    id:logId, employee:ME.name, userId:ME.id, department:d ? d.name : '',
+    id:logId, employee:ME.name, userId:ME.id, department:d ? d.name : '', departmentId:deptId,
     activityId:a.id, activity:a.name, color:a.color, from:a.from, to:a.to,
     startedAt:run.startTime, completedAt:now, durationMs:now - run.startTime,
     assignmentId:st.assignmentId || null,
@@ -115,7 +115,7 @@ function deptView(){
 function homeView(){
   const self = selfStart();
   const dept = deptById(st.department);
-  const acts = self ? getActivities().filter(a => a.enabled && a.dept === st.department) : [];
+  const acts = self ? getActivities().filter(a => a.enabled && inDept(a, st.department)) : [];
   const mine = myOpenAssignments();
   const myLogs = S.logs.filter(l => l.employee === ME.name);
   const assigned = mine.map(as => {
