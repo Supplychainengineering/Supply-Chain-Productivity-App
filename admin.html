@@ -204,18 +204,15 @@ function activitiesSection(){
     ${flashHtml()}
     <div class="btn-row" style="margin-top:0; margin-bottom:12px;"><button class="btn primary" data-do="toggleAddAct">＋ Add activity</button></div>
     ${st.addAct ? actForm(null) : ''}
-    ${getDepartments().map(d => {
-      const g = acts.filter(a => inDept(a, d.id));
-      return `<div class="mini" style="margin:14px 0 6px; text-transform:uppercase; letter-spacing:.8px;">${esc(d.icon)} ${esc(d.name)}${d.enabled ? '' : ' (hidden)'}</div>` +
-        (g.length ? g.map(a => st.editAct === a.id ? actForm(a) : `
-          <div class="panel" style="padding:11px 14px; ${a.enabled ? '' : 'opacity:.55;'}">
-            <div class="row"><span style="font-size:20px;">${a.icon}</span>
-              <div class="grow"><div style="font-weight:600; font-size:13.5px;">${esc(a.name)}${a.base ? '' : '<span class="tag-edited" style="color:var(--instruments); border-color:var(--line);">custom</span>'}</div>
-                <div class="mini">${esc(a.desc)} · ${pl(a.flow.length, 'step')}${deptsOf(a).length > 1 ? ' · also in ' + esc(deptsOf(a).filter(x => x !== d.id).map(x => (deptById(x) || {}).name || x).join(', ')) : ''}</div></div>
-              <button class="btn sm" data-do="editAct" data-id="${a.id}">Edit</button>
-              <button class="tog ${a.enabled ? 'on' : ''}" data-do="toggleAct" data-id="${a.id}" title="Show or hide for operators"></button></div>
-          </div>`).join('') : '<div class="mini" style="padding:2px 0 6px;">No activities yet.</div>');
-    }).join('')}
+    ${acts.length ? acts.map(a => st.editAct === a.id ? actForm(a) : `
+      <div class="panel" style="padding:11px 14px; ${a.enabled ? '' : 'opacity:.55;'}">
+        <div class="row"><span style="font-size:20px;">${a.icon}</span>
+          <div class="grow"><div style="font-weight:600; font-size:13.5px;">${esc(a.name)}${a.base ? '' : '<span class="tag-edited" style="color:var(--instruments); border-color:var(--line);">custom</span>'}</div>
+            <div class="mini">${esc(a.desc)} · ${pl(a.flow.length, 'step')}</div>
+            <div class="mini">${deptsOf(a).map(x => esc((deptById(x) || {}).name || x)).join(' · ')}</div></div>
+          <button class="btn sm" data-do="editAct" data-id="${a.id}">Edit</button>
+          <button class="tog ${a.enabled ? 'on' : ''}" data-do="toggleAct" data-id="${a.id}" title="Show or hide for operators"></button></div>
+      </div>`).join('') : '<div class="mini">No activities yet.</div>'}
   </div>`;
 }
 
