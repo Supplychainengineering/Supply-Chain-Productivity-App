@@ -77,7 +77,7 @@ function createHandler(query){
   function ensure(){
     if(!ready) ready = (async () => {
       let r;
-      try{ r = await query('select count(*)::int as n from scp.facilities'); }
+      try{ r = await query('select count(*)::int as n from scp.facilities'); await query('select 1 from scp.user_access limit 1'); }
       catch(e){
         if(e && e.code === '42P01') throw new HttpError(500, 'The database tables are not set up yet. In Neon, open the SQL Editor and run the file schema_core.sql once, then reload.');
         throw e;
@@ -97,9 +97,11 @@ function createHandler(query){
     if(!r.rows[0]) throw bad('That hospital was not found.');
     return r.rows[0];
   }
+  // A person belongs to one home hospital and can be given access to others (scp.user_facilities).
+  const MEMBER = a => `(${a}.home_facility_id = $1 or exists (select 1 from scp.user_facilities uf where uf.user_id = ${a}.user_id and uf.facility_id = $1))`;
   async function userIdByName(f, name){
     if(!name) return null;
-    const r = await query('select user_id from scp.users where home_facility_id = $1 and lower(username) = lower($2)', [f.facility_id, String(name)]);
+    const r = await query('select u.user_id from scp.users u where ' + MEMBER('u') + ' and lower(u.username) = lower($2)', [f.facility_id, String(name)]);
     return r.rows[0] ? r.rows[0].user_id : null;
   }
   // An activity can be set up differently in each department: one row per (department, code).
@@ -122,9 +124,10 @@ function createHandler(query){
 
   /* ================= users ================= */
   const USER_SELECT = `select u.user_id, u.employee_id, u.username, u.full_name, u.email, r.code as role_code, s.code as shift_code,
-      u.hire_date::text as hire_date, u.status, u.pin_hash, (extract(epoch from u.created_at) * 1000) as created_ms,
+      hf.code as home_code, u.hire_date::text as hire_date, u.status, u.pin_hash, (extract(epoch from u.created_at) * 1000) as created_ms,
       ${UDF.map(k => 'u.' + k).join(', ')}
-    from scp.users u join scp.roles r on r.role_id = u.role_id left join scp.shift_definitions s on s.shift_id = u.shift_id`;
+    from scp.users u join scp.roles r on r.role_id = u.role_id join scp.facilities hf on hf.facility_id = u.home_facility_id
+      left join scp.shift_definitions s on s.shift_id = u.shift_id`;
   function userOut(x){
     const o = { id:x.user_id, name:x.username, fullName:x.full_name, role:ROLE_OUT[x.role_code] || x.role_code, active:x.status === 'active',
                 pinHash:x.pin_hash || '', createdAt:Math.round(Number(x.created_ms)) };
@@ -132,17 +135,55 @@ function createHandler(query){
     if(x.email) o.email = x.email;
     if(x.shift_code) o.shift = x.shift_code;
     if(x.hire_date) o.hireDate = x.hire_date;
+    if(x.home_code) o.homeHospital = x.home_code;
     UDF.forEach(k => { if(x[k] != null) o[k] = x[k]; });
     return o;
   }
   async function usersList(f){
-    const r = await query(USER_SELECT + ' where u.home_facility_id = $1 order by u.created_at limit ' + MAX_ROWS, [f.facility_id]);
-    return r.rows.map(userOut);
+    const r = await query(USER_SELECT + ' where ' + MEMBER('u') + ' order by u.created_at limit ' + MAX_ROWS, [f.facility_id]);
+    const out = r.rows.map(userOut);
+    if(!out.length) return out;
+    // what each person may use: hospitals (home + granted), and departments and activities at THIS hospital
+    const ids = JSON.stringify(out.map(x => x.id));
+    const hs = (await query(`select uf.user_id, h.code from scp.user_facilities uf join scp.facilities h on h.facility_id = uf.facility_id
+      where uf.user_id in (select jsonb_array_elements_text($1::jsonb)::uuid)`, [ids])).rows;
+    const ac = (await query(`select user_id, kind, code from scp.user_access where facility_id = $2
+      and user_id in (select jsonb_array_elements_text($1::jsonb)::uuid)`, [ids, f.facility_id])).rows;
+    out.forEach(o => {
+      o.access = { hospitals:[o.homeHospital].concat(hs.filter(x => x.user_id === o.id && x.code !== o.homeHospital).map(x => x.code)),
+                   departments:ac.filter(x => x.user_id === o.id && x.kind === 'department').map(x => x.code),
+                   activities:ac.filter(x => x.user_id === o.id && x.kind === 'activity').map(x => x.code) };
+    });
+    return out;
+  }
+  async function writeAccess(f, id, a){
+    const list = v => Array.isArray(v) ? v.map(x => String(x)).filter(Boolean) : [];
+    await query('delete from scp.user_access where user_id = $1 and facility_id = $2', [id, f.facility_id]);
+    const rows = list(a.departments).map(c => ['department', c]).concat(list(a.activities).map(c => ['activity', c]));
+    if(rows.length){
+      const params = [id, f.facility_id], vals = rows.map((r, i) => { params.push(r[0], r[1]); return `($1::uuid,$2::uuid,$${i*2+3},$${i*2+4})`; });
+      await query(`insert into scp.user_access (user_id, facility_id, kind, code) values ${vals.join(',')} on conflict do nothing`, params);
+    }
+  }
+  async function writeHospitals(f, id, codes){
+    const want = (Array.isArray(codes) ? codes : []).map(String);
+    await query('delete from scp.user_facilities where user_id = $1', [id]);
+    if(want.length) await query(`insert into scp.user_facilities (user_id, facility_id)
+      select $1::uuid, h.facility_id from scp.facilities h
+      where h.code = any($2::text[]) and h.facility_id <> (select home_facility_id from scp.users where user_id = $1::uuid)`,
+      [id, '{' + want.map(c => '"' + c.replace(/(["\\])/g, '\\$1') + '"').join(',') + '}']);
   }
   async function usersPut(f, id, d){
     if(!isUuid(id)) throw bad('Bad user id.');
     const name = clean(d.name); if(!name) throw bad('A user needs a name.');
     const roleCode = ROLE_IN[d.role]; if(!roleCode) throw bad('Unknown role.');
+    const own = await query('select home_facility_id from scp.users where user_id = $1', [id]);
+    if(own.rows[0] && own.rows[0].home_facility_id !== f.facility_id){   // a visitor from another hospital: only their access here can change
+      const g = await query('select 1 from scp.user_facilities where user_id = $1 and facility_id = $2', [id, f.facility_id]);
+      if(!g.rows[0]) throw new HttpError(403, 'That user belongs to another hospital.');
+      if(d.setAccess && d.access) await writeAccess(f, id, d.access);
+      return;
+    }
     const role = await query('select role_id from scp.roles where code = $1', [roleCode]);
     let shiftId = null;
     if(clean(d.shift)){
@@ -170,6 +211,7 @@ function createHandler(query){
       throw e;
     }
     if(!r.rows[0]) throw new HttpError(403, 'That user belongs to another hospital.');
+    if(d.setAccess && d.access){ await writeAccess(f, id, d.access); await writeHospitals(f, id, d.access.hospitals); }
   }
   async function usersDel(f, id){
     if(!isUuid(id)) throw bad('Bad user id.');
@@ -194,7 +236,7 @@ function createHandler(query){
       join scp.users ou on ou.user_id = a.assigned_to
       join scp.users bu on bu.user_id = a.assigned_by
       join scp.activities act on act.activity_id = a.activity_id
-      where ou.home_facility_id = $1 and a.status <> 'cancelled'
+      where ${MEMBER('ou')} and a.status <> 'cancelled'
       order by a.created_at desc limit ${MAX_ROWS}`, [f.facility_id]);
     return r.rows.map(x => {
       const o = { id:x.assignment_id, activityId:x.activity_code, operatorId:x.assigned_to, operatorName:x.operator_name, assignedBy:x.by_name,
@@ -211,7 +253,7 @@ function createHandler(query){
     if(!isUuid(d.operatorId)) throw bad('Pick an operator.');
     const by = isUuid(d.assignedById) ? d.assignedById : await userIdByName(f, d.assignedBy);
     if(!by) throw bad('Could not tell who assigned this.');
-    const ok = await query('select 1 from scp.users where user_id = $1 and home_facility_id = $2', [d.operatorId, f.facility_id]);
+    const ok = await query('select 1 from scp.users u where u.user_id = $2 and ' + MEMBER('u'), [f.facility_id, d.operatorId]);
     if(!ok.rows[0]) throw new HttpError(403, 'That operator belongs to another hospital.');
     const pri = PRIORITIES.includes(d.priority) ? d.priority : 'normal';
     const status = ASSIGN_STATUS.includes(d.status) ? d.status : 'assigned';
@@ -224,7 +266,7 @@ function createHandler(query){
   }
   async function assignmentsDel(f, id){
     if(!isUuid(id)) throw bad('Bad assignment id.');
-    const mine = `assignment_id = $1 and assigned_to in (select user_id from scp.users where home_facility_id = $2)`;
+    const mine = `assignment_id = $1 and assigned_to in (select u.user_id from scp.users u where u.home_facility_id = $2 or exists (select 1 from scp.user_facilities uf where uf.user_id = u.user_id and uf.facility_id = $2))`;
     const used = await query('select 1 from scp.runs where assignment_id = $1 limit 1', [id]);
     if(used.rows[0]) await query(`update scp.assignments set status = 'cancelled' where ${mine}`, [id, f.facility_id]);
     else await query(`delete from scp.assignments where ${mine}`, [id, f.facility_id]);
@@ -373,7 +415,7 @@ function createHandler(query){
     if(!isUuid(d.userId)) throw bad('A run needs the user who did it.');
     const act = await activityByCode(f, d.activityId, d.departmentId);
     if(!act) throw bad('That activity is not in the database yet. Open the admin site and save the activities once.');
-    const u = await query('select user_id, username, shift_id from scp.users where user_id = $1 and home_facility_id = $2', [d.userId, f.facility_id]);
+    const u = await query('select u.user_id, u.username, u.shift_id from scp.users u where u.user_id = $2 and ' + MEMBER('u'), [f.facility_id, d.userId]);
     if(!u.rows[0]) throw new HttpError(403, 'That user belongs to another hospital.');
     const user = u.rows[0];
     const started = Number(d.startedAt), done = Number(d.completedAt);
