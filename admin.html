@@ -23,9 +23,9 @@ const st = {
   actDraft:null, flowDraft:[], editStep:null, preview:null, formErr:'', openLog:null, photos:{},
 };
 const prevCtx = { render:() => render(), complete:() => {} };
-function clearEditing(){ st.editLog = null; st.addLog = false; st.editAct = null; st.addAct = false; st.addUser = false; st.editDept = null; st.addDept = false; resetActDraft(); }
+function clearEditing(){ st.editUser = null; st.userDraft = null; st.editLog = null; st.addLog = false; st.editAct = null; st.addAct = false; st.addUser = false; st.editDept = null; st.addDept = false; resetActDraft(); }
 function resetActDraft(){ if(st.preview) st.preview.cancelled = true; st.stepDept = null; st.actDraft = null; st.flowDraft = []; st.editStep = null; st.preview = null; st.formErr = ''; }
-function isEditing(){ return st.editLog || st.addLog || st.editAct || st.addAct || st.addUser || st.editDept || st.addDept; }
+function isEditing(){ return st.editUser || st.editLog || st.addLog || st.editAct || st.addAct || st.addUser || st.editDept || st.addDept; }
 
 /* ---------- chrome ---------- */
 function loginView(){
@@ -98,27 +98,66 @@ function userForm(){
     <div class="btn-row"><button class="btn primary" data-do="saveNewUser">Create user</button><button class="btn" data-do="cancelUser">Cancel</button></div>
   </div>`;
 }
+function accessCounts(u){ const a = userAccess(u); return pl(a.hospitals.length || 1, 'hospital') + ' · ' + pl(a.departments.length, 'department') + ' · ' + (a.activities.length === 1 ? '1 activity' : a.activities.length + ' activities'); }
+function userRows(){
+  const q = (st.userQ || '').trim().toLowerCase();
+  const list = S.users.filter(u => !q || [u.name, u.fullName, u.employeeId, u.email].some(x => String(x || '').toLowerCase().includes(q)))
+    .sort((a,b) => a.name.localeCompare(b.name));
+  if(!list.length) return `<div class="mini" style="padding:8px 2px;">No users match “${esc(st.userQ || '')}”.</div>`;
+  return list.map(u => {
+    const self = u.id === ME.id, visitor = u.homeHospital && HOSP && u.homeHospital !== HOSP, none = u.role === 'operator' && !userAccess(u).departments.length;
+    return `<div class="panel" style="padding:11px 14px; ${u.active ? '' : 'opacity:.55;'}">
+      <div class="row"><div class="grow"><div style="font-weight:600; font-size:13.5px;">${esc(u.name)}${self ? ' <span class="mini">(you)</span>' : ''}${u.active ? '' : ' <span class="mini">(inactive)</span>'}${visitor ? ' <span class="mini">(visiting from ' + esc(u.homeHospital) + ')</span>' : ''}</div>
+        <select data-change="setRole" data-id="${u.id}" style="margin-top:6px; padding:7px 10px; font-size:13px;" ${self || visitor ? 'disabled' : ''}>
+          ${Object.keys(ROLE_LABEL).map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${ROLE_LABEL[r]}</option>`).join('')}</select>
+        ${API && S.shifts.length ? `<select data-change="setShift" data-id="${u.id}" style="margin:6px 0 0 6px; padding:7px 10px; font-size:13px;" ${visitor ? 'disabled' : ''}><option value="">No shift</option>${S.shifts.map(s => `<option value="${esc(s.code)}" ${u.shift === s.code ? 'selected' : ''}>${esc(s.name)} shift</option>`).join('')}</select>` : ''}
+        ${(u.employeeId || u.email || u.hireDate) ? `<div class="mini" style="margin-top:6px;">${[u.employeeId && 'Badge ' + esc(u.employeeId), u.email && esc(u.email), u.hireDate && 'Hired ' + esc(u.hireDate)].filter(Boolean).join(' · ')}</div>` : ''}
+        ${u.role === 'operator' ? `<div class="mini" style="margin-top:6px; ${none ? 'color:var(--casecart);' : ''}">${none ? 'No access yet · tap Edit to give departments and activities' : accessCounts(u)}</div>` : ''}</div>
+        <div style="display:flex; flex-direction:column; gap:6px; align-items:flex-end;">
+          <button class="tog ${u.active ? 'on' : ''}" data-do="toggleUser" data-id="${u.id}" title="Active" ${self || visitor ? 'disabled style="opacity:.4"' : ''}></button>
+          <div style="display:flex; gap:6px; flex-wrap:wrap; justify-content:flex-end;"><button class="btn sm primary" data-do="editUser" data-id="${u.id}">Edit</button>
+            ${visitor ? '' : `<button class="btn sm" data-do="resetPin" data-id="${u.id}">Reset PIN</button>`}
+            ${self || visitor ? '' : `<button class="btn sm danger" data-do="delUser" data-id="${u.id}">Delete</button>`}</div></div></div>
+    </div>`;
+  }).join('');
+}
 function usersSection(){
   return `<div class="screen">${cfgHeader('Users')}
-    <div class="mini" style="margin-bottom:10px;">Users are created here by an administrator. There is no self sign-up. Operators and supervisors use the main app; administrators use this site.</div>
+    <div class="mini" style="margin-bottom:10px;">Users are created here by an administrator. There is no self sign-up. Tap Edit on a person to choose the hospitals, departments and activities they can use.</div>
     ${flashHtml()}
+    <input type="search" id="usr_q" placeholder="🔍 Search users by name" value="${esc(st.userQ || '')}" autocomplete="off" style="margin-bottom:10px;">
     <div class="btn-row" style="margin-top:0; margin-bottom:12px;"><button class="btn primary" data-do="toggleAddUser">＋ Add user</button></div>
     ${st.addUser ? userForm() : ''}
-    ${S.users.slice().sort((a,b) => a.name.localeCompare(b.name)).map(u => {
-      const self = u.id === ME.id;
-      return `<div class="panel" style="padding:11px 14px; ${u.active ? '' : 'opacity:.55;'}">
-        <div class="row"><div class="grow"><div style="font-weight:600; font-size:13.5px;">${esc(u.name)}${self ? ' <span class="mini">(you)</span>' : ''}${u.active ? '' : ' <span class="mini">(inactive)</span>'}</div>
-          <select data-change="setRole" data-id="${u.id}" style="margin-top:6px; padding:7px 10px; font-size:13px;" ${self ? 'disabled' : ''}>
-            ${Object.keys(ROLE_LABEL).map(r => `<option value="${r}" ${u.role === r ? 'selected' : ''}>${ROLE_LABEL[r]}</option>`).join('')}</select>
-          ${API && S.shifts.length ? `<select data-change="setShift" data-id="${u.id}" style="margin:6px 0 0 6px; padding:7px 10px; font-size:13px;"><option value="">No shift</option>${S.shifts.map(s => `<option value="${esc(s.code)}" ${u.shift === s.code ? 'selected' : ''}>${esc(s.name)} shift</option>`).join('')}</select>` : ''}
-          ${(u.employeeId || u.email || u.hireDate) ? `<div class="mini" style="margin-top:6px;">${[u.employeeId && 'Badge ' + esc(u.employeeId), u.email && esc(u.email), u.hireDate && 'Hired ' + esc(u.hireDate)].filter(Boolean).join(' · ')}</div>` : ''}</div>
-          <div style="display:flex; flex-direction:column; gap:6px; align-items:flex-end;">
-            <button class="tog ${u.active ? 'on' : ''}" data-do="toggleUser" data-id="${u.id}" title="Active" ${self ? 'disabled style="opacity:.4"' : ''}></button>
-            <div style="display:flex; gap:6px;"><button class="btn sm" data-do="resetPin" data-id="${u.id}">Reset PIN</button>
-              ${self ? '' : `<button class="btn sm danger" data-do="delUser" data-id="${u.id}">Delete</button>`}</div></div></div>
-      </div>`;
-    }).join('')}
+    <div id="userList">${userRows()}</div>
   </div>`;
+}
+function hospName(code){ const h = S.hospitals.find(x => x.code === code); return h ? h.name : code; }
+function userModal(){
+  if(!st.editUser || !st.userDraft || st.screen === 'overview' || st.section !== 'users') return '';
+  const u = userById(st.editUser); if(!u) return '';
+  const D = st.userDraft, visitor = u.homeHospital && HOSP && u.homeHospital !== HOSP;
+  const tabs = [['hospitals', 'Hospitals'], ['departments', 'Departments'], ['activities', 'Activities']];
+  const box = (kind, code, label, extra, disabled) => `<label class="chk" style="margin-top:10px;"><input type="checkbox" data-ukind="${kind}" data-ucode="${esc(code)}" ${D[kind].includes(code) ? 'checked' : ''} ${disabled ? 'disabled' : ''}> ${label}${extra ? ' <span class="mini">' + extra + '</span>' : ''}</label>`;
+  let body;
+  if(D.tab === 'hospitals'){
+    body = `<div class="mini">Tick every hospital ${esc(u.name)} can sign in at.${visitor ? ' Only the administrator at their home hospital (' + esc(hospName(u.homeHospital)) + ') can change this.' : ''}</div>` +
+      (S.hospitals.length ? S.hospitals.map(h => box('hospitals', h.code, esc(h.name), h.code === u.homeHospital || (!u.homeHospital && h.code === HOSP) ? '· home hospital' : '', visitor || h.code === u.homeHospital || (!u.homeHospital && h.code === HOSP))).join('') : '<div class="mini" style="margin-top:10px;">There is one hospital in this demo.</div>');
+  }else if(D.tab === 'departments'){
+    body = `<div class="mini">Departments at <b>${esc(hospName(HOSP))}</b> that ${esc(u.name)} can work in.</div>
+      <div class="btn-row" style="margin-top:8px;"><button class="btn sm" data-do="userAll" data-id="departments">Select all</button><button class="btn sm" data-do="userNone" data-id="departments">Clear</button></div>` +
+      getDepartments().map(d => box('departments', d.id, esc(d.icon) + ' ' + esc(d.name), d.enabled ? '' : '(hidden)')).join('');
+  }else{
+    body = `<div class="mini">Activities at <b>${esc(hospName(HOSP))}</b> that ${esc(u.name)} can run.</div>
+      <div class="btn-row" style="margin-top:8px;"><button class="btn sm" data-do="userAll" data-id="activities">Select all</button><button class="btn sm" data-do="userNone" data-id="activities">Clear</button></div>` +
+      getActivities().map(a => box('activities', a.id, a.icon + ' ' + esc(a.name), '· ' + deptsOf(a).map(x => esc((deptById(x) || {}).name || x)).join(', '))).join('');
+  }
+  return `<div class="modal-overlay"><div class="modal-sheet">
+    <div class="modal-head"><div><div class="sec-title" style="margin:0;">Edit user</div><div class="mini">${esc(u.name)} · ${ROLE_LABEL[u.role] || ''}</div></div>
+      <button class="btn sm" data-do="cancelUserEdit" title="Close without saving">✕</button></div>
+    <div class="tabs" style="display:flex; gap:6px; margin:10px 0 4px; flex-wrap:wrap;">${tabs.map(([k, l]) => `<button class="btn sm ${D.tab === k ? 'primary' : ''}" data-do="userTab" data-id="${k}">${l} (${D[k].length})</button>`).join('')}</div>
+    ${body}
+    <div class="btn-row"><button class="btn primary" data-do="saveUserAccess">Save</button><button class="btn" data-do="cancelUserEdit">Cancel</button></div>
+  </div></div>`;
 }
 
 /* ----- activities ----- */
@@ -377,7 +416,7 @@ function render(){
   let html;
   if(!ME){ html = loginView(); }
   else {
-    html = topbar() + (st.screen === 'overview' ? dashboardView(false) : configView()) + bottomNav() + actModal();
+    html = topbar() + (st.screen === 'overview' ? dashboardView(false) : configView()) + bottomNav() + actModal() + userModal();
   }
   const sy = [...root.querySelectorAll('.modal-sheet')].map(x => x.scrollTop);
   root.innerHTML = syncBanner() + html;
@@ -416,6 +455,27 @@ const A = {
   qrPrint(){ window.print(); },
 
   /* users */
+  editUser(d){
+    const u = userById(d.id); if(!u) return; const a = userAccess(u);
+    clearEditing(); st.addUser = false; st.editUser = u.id;
+    const home = u.homeHospital || HOSP;
+    st.userDraft = { tab:'hospitals', hospitals:Array.from(new Set([home].concat(a.hospitals))).filter(Boolean), departments:a.departments.slice(), activities:a.activities.slice() };
+    render();
+  },
+  userTab(d){ st.userDraft.tab = d.id; render(); },
+  userAll(d){
+    st.userDraft[d.id] = d.id === 'departments' ? getDepartments().map(x => x.id) : getActivities().map(x => x.id); render();
+  },
+  userNone(d){ st.userDraft[d.id] = []; render(); },
+  cancelUserEdit(){ st.editUser = null; st.userDraft = null; render(); },
+  saveUserAccess(){
+    const u = userById(st.editUser); if(!u) return; const D = st.userDraft;
+    const home = u.homeHospital || HOSP;
+    u.access = { hospitals:Array.from(new Set([home].concat(D.hospitals))).filter(Boolean), departments:D.departments.slice(), activities:D.activities.slice() };
+    if(API) track(dbPut('users', Object.assign({}, u, { setAccess:true }))); else put('users', u);
+    audit('Changed user access', u.name + ' (' + accessCounts(u) + ')');
+    st.editUser = null; st.userDraft = null; flash('Access saved for ' + u.name + '.'); render();
+  },
   toggleAddUser(){ st.addUser = !st.addUser; render(); },
   cancelUser(){ st.addUser = false; render(); },
   async saveNewUser(){
@@ -634,6 +694,11 @@ rootEl.addEventListener('click', e => {
 /* Keep what is typed in the activity form and the step editor in the draft, without redrawing. */
 function onField(e){
   const t = e.target, ds = t.dataset || {};
+  if(t.id === 'usr_q'){ if(st.userQ === t.value) return; st.userQ = t.value; const L = el('userList'); if(L) L.innerHTML = userRows(); return; }   // no redraw when nothing changed, or a tap on Edit could be lost
+  if(ds.ukind && st.userDraft){
+    const set = new Set(st.userDraft[ds.ukind]); if(t.checked) set.add(ds.ucode); else set.delete(ds.ucode);
+    st.userDraft[ds.ukind] = [...set]; render(); return;
+  }
   if(ds.dchk && st.actDraft){
     const set = new Set(st.actDraft.depts || []);
     if(t.checked) set.add(ds.dchk); else set.delete(ds.dchk);

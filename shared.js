@@ -290,6 +290,10 @@ function getActivities(){
 }
 function actById(id){ return getActivities().find(a => a.id === id); }
 function userById(id){ return S.users.find(u => u.id === id); }
+/* What a person may use. Operators see only the departments and activities an administrator has ticked for them; nothing is ticked at first. */
+function userAccess(u){ const a = (u && u.access) || {}; return { hospitals:a.hospitals || [], departments:a.departments || [], activities:a.activities || [] }; }
+function canDept(id){ return !ME || ME.role !== 'operator' || userAccess(ME).departments.includes(id); }
+function canAct(id){ return !ME || ME.role !== 'operator' || userAccess(ME).activities.includes(id); }
 function operators(){ return S.users.filter(u => u.role === 'operator' && u.active); }
 function myOpenAssignments(){
   return S.assignments

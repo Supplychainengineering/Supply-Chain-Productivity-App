@@ -103,7 +103,7 @@ function deptView(){
     <div class="greeting">Hi, <b>${esc(ME.name)}</b>${roleTag(ME)}</div>
     <div class="section-title">Which department are you in?</div>
     <div class="dept-list">
-      ${getDepartments().filter(d => d.enabled).map(d => `
+      ${getDepartments().filter(d => d.enabled && canDept(d.id)).map(d => `
         <div class="dept-card" data-do="pickDept" data-id="${d.id}">
           <div class="stripe" style="background:${d.color}"></div>
           <span class="icon">${esc(d.icon)}</span>
@@ -111,12 +111,13 @@ function deptView(){
           <span class="chev">›</span>
         </div>`).join('')}
     </div>
+    ${getDepartments().some(d => d.enabled && canDept(d.id)) ? '' : '<div class="panel" style="margin-top:14px;"><b>No departments yet.</b><div class="mini" style="margin-top:4px;">An administrator has not given you access to a department. Ask them to tick your departments and activities.</div></div>'}
   </div>`;
 }
 function homeView(){
   const self = selfStart();
   const dept = deptById(st.department);
-  const acts = self ? getActivities().filter(a => a.enabled && inDept(a, st.department)) : [];
+  const acts = self ? getActivities().filter(a => a.enabled && inDept(a, st.department) && canAct(a.id)) : [];
   const mine = myOpenAssignments();
   const myLogs = S.logs.filter(l => l.employee === ME.name);
   const assigned = mine.map(as => {
