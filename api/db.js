@@ -523,6 +523,20 @@ function createHandler(query){
         const r = await query('select code, name from scp.facilities where active order by name');
         return send(200, { rows:r.rows });
       }
+      if(op === 'addHospital'){                      // an administrator adds a hospital and is given access to it
+        const f0 = await facility(hospital), x = data || {};
+        const code = String(x.code || '').trim().toUpperCase(), name = String(x.name || '').trim(), tz = String(x.timezone || 'America/New_York').trim();
+        if(!/^[A-Z0-9-]{2,12}$/.test(code)) return send(400, { error:'The code must be 2 to 12 letters, digits or dashes, such as NORTH.' });
+        if(name.length < 2 || name.length > 80) return send(400, { error:'Enter the hospital name.' });
+        const who = await query(`select u.user_id from scp.users u join scp.roles r on r.role_id = u.role_id
+          where u.user_id = $2 and r.code = 'administrator' and u.status = 'active' and ` + MEMBER('u'), [f0.facility_id, String(x.userId || '')]);
+        if(!who.rows[0]) return send(403, { error:'Only an administrator can add a hospital.' });
+        const dup = await query('select 1 from scp.facilities where code = $1 or lower(name) = lower($2)', [code, name]);
+        if(dup.rows[0]) return send(409, { error:'A hospital with that code or name already exists.' });
+        const ins = await query('insert into scp.facilities (code, name, timezone) values ($1,$2,$3) returning facility_id', [code, name, tz]);
+        await query('insert into scp.user_facilities (user_id, facility_id) values ($1,$2) on conflict do nothing', [who.rows[0].user_id, ins.rows[0].facility_id]);
+        return send(200, { ok:true, row:{ code, name } });
+      }
       if(!TABLES.includes(table)) return send(400, { error:'Unknown table.' });
       const f = await facility(hospital);
 
