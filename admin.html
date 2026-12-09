@@ -76,11 +76,29 @@ function configHub(){
       ${tile('activities', '🧩', 'Activities', `${acts.filter(a => a.enabled).length} of ${acts.length} enabled`, 'var(--casecart)')}
       ${tile('departments', '🏢', 'Departments', `${deps.filter(d => d.enabled).length} active of ${deps.length}`, 'var(--instruments)')}
       ${tile('settings', '⚙️', 'App settings', 'Name, work rules, PINs', 'var(--replenish)')}
+      ${API ? tile('hospitals', '🏥', 'Hospitals', pl(S.hospitals.length, 'hospital') + ' · tap to add one', 'var(--returns, var(--calldown))') : ''}
       ${tile('qr', '🔳', 'QR codes', `${qrLocations().length} locations to print`, 'var(--putaway)')}
       ${tile('data', '🗂', 'Run data & audit', `${S.logs.length} records · ${S.audit.length} changes logged`, 'var(--expiry)')}
     </div>
     <div class="sec-title">Quick add</div>
     <div class="btn-row" style="margin-top:0;"><button class="btn" data-do="quickUser">＋ New user</button><button class="btn" data-do="quickAct">＋ New activity</button><button class="btn" data-do="quickDept">＋ New department</button></div>
+  </div>`;
+}
+
+/* ----- hospitals ----- */
+function hospitalsSection(){
+  return `<div class="screen">${cfgHeader('Hospitals')}
+    <div class="mini" style="margin-bottom:10px;">Each hospital keeps its own users, departments, activities and run data. A new hospital is added to your own account automatically; sign in with the hospital picker on the sign-in screen to set it up.</div>
+    ${flashHtml()}
+    ${S.hospitals.map(h => `<div class="panel" style="padding:11px 14px;"><div class="row"><span style="font-size:20px;">🏥</span><div class="grow"><div style="font-weight:600; font-size:13.5px;">${esc(h.name)}${h.code === HOSP ? ' <span class="mini">(you are here)</span>' : ''}</div><div class="mini">Code ${esc(h.code)}</div></div></div></div>`).join('')}
+    <div class="sec-title">Add a hospital</div>
+    <div class="panel" style="border-color:var(--instruments);">
+      <label class="f" style="margin-top:0;">Hospital name</label><input type="text" id="h_name" placeholder="e.g. North Campus Hospital" maxlength="80">
+      <label class="f">Short code (2 to 12 letters or digits)</label><input type="text" id="h_code" placeholder="e.g. NORTH" maxlength="12" style="text-transform:uppercase;" autocapitalize="characters">
+      <label class="f">Time zone</label><select id="h_tz">${['America/New_York','America/Chicago','America/Denver','America/Los_Angeles','America/Phoenix','America/Anchorage','Pacific/Honolulu'].map(z => `<option value="${z}">${z.replace('America/','').replace('Pacific/','').replace('_',' ')}</option>`).join('')}</select>
+      ${st.formErr ? `<div class="err" style="margin-top:12px;">${esc(st.formErr)}</div>` : ''}
+      <div class="btn-row"><button class="btn primary" data-do="addHospital">Add hospital</button></div>
+    </div>
   </div>`;
 }
 
@@ -397,6 +415,7 @@ function dataSection(){
 function configView(){
   switch(st.section){
     case 'users': return usersSection();
+    case 'hospitals': return hospitalsSection();
     case 'activities': return activitiesSection();
     case 'departments': return departmentsSection();
     case 'settings': return settingsSection();
@@ -589,6 +608,18 @@ const A = {
   prevClose(){ if(st.preview) st.preview.cancelled = true; st.preview = null; render(); },
 
   /* departments */
+  async addHospital(){
+    const name = el('h_name').value.trim(), code = el('h_code').value.trim().toUpperCase(), timezone = el('h_tz').value;
+    if(!name || !/^[A-Z0-9-]{2,12}$/.test(code)){ st.formErr = 'Enter the hospital name and a short code of 2 to 12 letters or digits.'; render(); return; }
+    st.formErr = '';
+    try{
+      await apiCall({ op:'addHospital', data:{ name, code, timezone, userId:ME.id } });
+      S.hospitals = (await apiCall({ op:'hospitals' })).rows;
+      audit('Added hospital', name + ' (' + code + ')');
+      flash(name + ' was added. Sign out and choose it on the sign-in screen to set it up.');
+    }catch(e){ st.formErr = e.message || 'Could not add the hospital.'; }
+    render();
+  },
   toggleAddDept(){ st.addDept = !st.addDept; st.editDept = null; render(); },
   editDept(d){ st.editDept = d.id; st.addDept = false; render(); },
   cancelDept(){ st.editDept = null; st.addDept = false; render(); },
