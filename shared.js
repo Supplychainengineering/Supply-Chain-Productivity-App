@@ -58,6 +58,7 @@ const ACTIVITIES_BASE = [
 ACTIVITIES_BASE.forEach(a => { a.dept = 'nursing'; a.depts = ['nursing']; });   // an activity can belong to several departments (depts); dept is the first one
 function deptsOf(a){ return Array.isArray(a.depts) && a.depts.length ? a.depts : [a.dept]; }
 function inDept(a, id){ return deptsOf(a).includes(id); }
+function flowFor(a, deptId){ const f = a.deptFlows && a.deptFlows[deptId]; return f && f.length ? f : a.flow; }   // steps for this department, else the activity's standard steps
 
 const DEPARTMENTS_BASE = [
   { id:'or',        name:'OR / Procedural Area', icon:'🏥', color:'var(--instruments)', desc:'Operating rooms & procedural areas' },
@@ -112,7 +113,10 @@ document.addEventListener('change', e => { if(e.target && e.target.id === 'hospP
 function buildProfile(){
   return {
     departments:getDepartments().map(d => ({ code:d.id, name:d.name, enabled:d.enabled })),
-    activities:getActivities().map(a => ({ code:a.id, dept:a.dept, depts:deptsOf(a), name:a.name, desc:a.desc || '', icon:a.icon || '', color:a.color || '', from:a.from || '', to:a.to || '', enabled:a.enabled, flow:a.flow })),
+    activities:getActivities().flatMap(a => deptsOf(a).map(dc => {          // the same activity can have different steps in each department
+      const fl = flowFor(a, dc), pl = flowPlaces(fl, a.from, a.to);
+      return { code:a.id, dept:dc, name:a.name, desc:a.desc || '', icon:a.icon || '', color:a.color || '', from:pl.from || '', to:pl.to || '', enabled:a.enabled, flow:fl };
+    })),
   };
 }
 
@@ -272,12 +276,14 @@ function getActivities(){
     m.enabled = o.enabled !== false; m.base = true;
     if(o.from || o.to) m.desc = placesDesc(m.from, m.to);
     m.flow = (o.flow && o.flow.length) ? o.flow : defaultFlow(m);
+    m.deptFlows = o.deptFlows || {};
     return m;
   });
   const custom = S.config.custom.map(c => {
     const m = Object.assign({ scanType:null, base:false, enabled:true, verb:'Complete this task' }, c, { desc:placesDesc(c.from, c.to) });
     m.depts = Array.isArray(c.depts) && c.depts.length ? c.depts : [c.dept]; m.dept = m.depts[0];
     m.flow = (c.flow && c.flow.length) ? c.flow : defaultFlow(m);
+    m.deptFlows = c.deptFlows || {};
     return m;
   });
   return base.concat(custom);

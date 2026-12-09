@@ -24,7 +24,7 @@ const st = {
 };
 const prevCtx = { render:() => render(), complete:() => {} };
 function clearEditing(){ st.editLog = null; st.addLog = false; st.editAct = null; st.addAct = false; st.addUser = false; st.editDept = null; st.addDept = false; resetActDraft(); }
-function resetActDraft(){ if(st.preview) st.preview.cancelled = true; st.actDraft = null; st.flowDraft = []; st.editStep = null; st.preview = null; st.formErr = ''; }
+function resetActDraft(){ if(st.preview) st.preview.cancelled = true; st.stepDept = null; st.actDraft = null; st.flowDraft = []; st.editStep = null; st.preview = null; st.formErr = ''; }
 function isEditing(){ return st.editLog || st.addLog || st.editAct || st.addAct || st.addUser || st.editDept || st.addDept; }
 
 /* ---------- chrome ---------- */
@@ -124,8 +124,8 @@ function usersSection(){
 /* ----- activities ----- */
 function openActForm(a){
   resetActDraft();
-  st.actDraft = a ? { name:a.name, depts:deptsOf(a).slice() } : { name:'', icon:'📋', color:'Blue', depts:[] };
-  st.flowDraft = JSON.parse(JSON.stringify(a ? a.flow : defaultFlow({ id:'new', verb:'Do the work', from:'', to:'' })));
+  st.actDraft = a ? { name:a.name, depts:deptsOf(a).slice(), deptFlows:JSON.parse(JSON.stringify(a.deptFlows || {})) } : { name:'', icon:'📋', color:'Blue', depts:[], deptFlows:{} };
+  st.flowDraft = [];
 }
 function stepForm(s){
   const T = STEP_TYPES[s.type];
@@ -187,32 +187,45 @@ function actForm(a){
     <label class="f" style="margin-top:0;">Name</label><input type="text" data-ad="name" value="${esc(D.name)}" placeholder="e.g. Linen Cart Delivery">
     ${isNew ? `<label class="f">Icon (emoji)</label><input type="text" data-ad="icon" value="${esc(D.icon)}" maxlength="4">
     <label class="f">Color</label><select data-ad="color">${Object.keys(COLORS).map(k => `<option value="${k}" ${D.color === k ? 'selected' : ''}>${k}</option>`).join('')}</select>` : ''}
-    <label class="f">Departments (tick every department that uses this activity)</label>
-    ${getDepartments().map(d => `<label class="chk" style="margin-top:9px;"><input type="checkbox" data-dchk="${d.id}" ${(D.depts || []).includes(d.id) ? 'checked' : ''}> ${esc(d.icon)} ${esc(d.name)}${d.enabled ? '' : ' (hidden)'}</label>`).join('')}
-    ${flowBuilder()}
+    <label class="f">Departments · tick a department, then Edit to set the steps for it</label>
+    ${getDepartments().map(d => { const on = (D.depts || []).includes(d.id); return `<div class="row dept-row">
+      <label class="chk grow" style="margin:0;"><input type="checkbox" data-dchk="${d.id}" ${on ? 'checked' : ''}> ${esc(d.icon)} ${esc(d.name)}${d.enabled ? '' : ' (hidden)'}</label>
+      ${on && D.deptFlows && D.deptFlows[d.id] ? '<span class="mini">own steps</span>' : ''}
+      <button class="btn sm" data-do="deptEditSteps" data-id="${d.id}" ${on ? '' : 'disabled title="Tick the department first"'}>Edit</button></div>`; }).join('')}
     ${st.formErr ? `<div class="err" style="margin-top:14px;">${esc(st.formErr)}</div>` : ''}
     <div class="btn-row"><button class="btn primary" data-do="${isNew ? 'saveNewAct' : 'saveAct'}" data-id="${isNew ? '' : a.id}">Save activity</button>
       <button class="btn" data-do="cancelAct">Cancel</button>
       ${!isNew && !a.base ? `<button class="btn danger" data-do="delCustom" data-id="${a.id}">Delete activity</button>` : ''}</div>
   </div></div>`;
 }
+function stepsModal(){
+  if(!st.stepDept || !st.actDraft) return '';
+  const dn = deptById(st.stepDept);
+  return `<div class="modal-overlay modal-top"><div class="modal-sheet">
+    <div class="modal-head"><div><div class="sec-title" style="margin:0;">Steps · ${esc(st.actDraft.name || 'New activity')}</div><div class="mini">${dn ? esc(dn.icon + ' ' + dn.name) : ''}</div></div>
+      <button class="btn sm" data-do="stepsCancel" title="Close without keeping changes">✕</button></div>
+    ${flowBuilder()}
+    ${st.formErr ? `<div class="err" style="margin-top:14px;">${esc(st.formErr)}</div>` : ''}
+    <div class="btn-row"><button class="btn primary" data-do="stepsDone">Save steps</button><button class="btn" data-do="stepsCancel">Cancel</button></div>
+  </div></div>`;
+}
 function actModal(){
   if(st.screen === 'overview' || st.section !== 'activities') return '';
-  return st.addAct ? actForm(null) : (st.editAct && actById(st.editAct) ? actForm(actById(st.editAct)) : '');
+  const first = st.addAct ? actForm(null) : (st.editAct && actById(st.editAct) ? actForm(actById(st.editAct)) : '');
+  return first + (first ? stepsModal() : '');
 }
 function activitiesSection(){
   const acts = getActivities();
   return `<div class="screen">${cfgHeader('Activities')}
-    <div class="mini" style="margin-bottom:10px;">Tick Active to show an activity to operators. Edit (available once it is ticked) opens its departments and steps, including the start and drop-off scans.</div>
+    <div class="mini" style="margin-bottom:10px;">Edit an activity to choose its departments and, for each department, its steps. The same activity can have different steps in each department.</div>
     ${flashHtml()}
     <div class="btn-row" style="margin-top:0; margin-bottom:12px;"><button class="btn primary" data-do="toggleAddAct">＋ Add activity</button></div>
     ${acts.length ? acts.map(a => `
-      <div class="panel" style="padding:11px 14px; ${a.enabled ? '' : 'opacity:.6;'}">
+      <div class="panel" style="padding:11px 14px;">
         <div class="row"><span style="font-size:20px;">${a.icon}</span>
           <div class="grow"><div style="font-weight:600; font-size:13.5px;">${esc(a.name)}${a.base ? '' : '<span class="tag-edited" style="color:var(--instruments); border-color:var(--line);">custom</span>'}</div>
             <div class="mini">${deptsOf(a).map(x => esc((deptById(x) || {}).name || x)).join(' · ')}</div></div>
-          <label class="chk act-chk" title="Tick to turn this activity on for operators"><input type="checkbox" data-do="toggleAct" data-id="${a.id}" ${a.enabled ? 'checked' : ''}> Active</label>
-          <button class="btn sm" data-do="editAct" data-id="${a.id}" ${a.enabled ? '' : 'disabled title="Tick Active first"'}>Edit</button></div>
+          <button class="btn sm" data-do="editAct" data-id="${a.id}">Edit</button></div>
       </div>`).join('') : '<div class="mini">No activities yet.</div>'}
   </div>`;
 }
@@ -366,12 +379,12 @@ function render(){
   else {
     html = topbar() + (st.screen === 'overview' ? dashboardView(false) : configView()) + bottomNav() + actModal();
   }
-  const oldSheet = root.querySelector('.modal-sheet'), sy = oldSheet ? oldSheet.scrollTop : 0;
+  const sy = [...root.querySelectorAll('.modal-sheet')].map(x => x.scrollTop);
   root.innerHTML = syncBanner() + html;
   lastKey = key;
   window.scrollTo(0, same ? y : 0);
-  const sheet = root.querySelector('.modal-sheet'); if(sheet) sheet.scrollTop = sy;
-  document.body.style.overflow = sheet ? 'hidden' : '';
+  const sheets = root.querySelectorAll('.modal-sheet'); sheets.forEach((x, i) => { x.scrollTop = sy[i] || 0; });
+  document.body.style.overflow = sheets.length ? 'hidden' : '';
 }
 
 /* ---------- actions ---------- */
@@ -456,23 +469,24 @@ const A = {
     const a = actById(d.id); if(!a) return; const D = st.actDraft;
     const name = D.name.trim();
     if(!name){ st.formErr = 'Name is required.'; render(); return; }
-    const fr = cleanFlow(st.flowDraft); if(fr.err){ st.formErr = fr.err; render(); return; }
     if(!(D.depts || []).length){ st.formErr = 'Tick at least one department.'; render(); return; }
-    const pl2 = flowPlaces(fr.flow, a.from, a.to), from = pl2.from, to = pl2.to;
-    const patch = { name, from, to, depts:D.depts.slice(), dept:D.depts[0], flow:fr.flow };
+    const df = {}; D.depts.forEach(id => { if(D.deptFlows && D.deptFlows[id]) df[id] = D.deptFlows[id]; });
+    const pl2 = flowPlaces(df[D.depts[0]] || a.flow, a.from, a.to);
+    const patch = { name, from:pl2.from, to:pl2.to, depts:D.depts.slice(), dept:D.depts[0], deptFlows:df };
     if(a.base){ S.config.over[d.id] = Object.assign(S.config.over[d.id] || {}, patch); }
     else { Object.assign(S.config.custom.find(x => x.id === d.id), patch); }
-    saveConfig(); audit('Edited activity', name + ' (' + pl(fr.flow.length, 'step') + ')'); st.editAct = null; resetActDraft(); flash('Activity saved. Workers get the new steps within a few seconds.'); render();
+    saveConfig(); audit('Edited activity', name + ' (' + pl(D.depts.length, 'department') + ')'); st.editAct = null; resetActDraft(); flash('Activity saved. Workers get the new steps within a few seconds.'); render();
   },
   saveNewAct(){
     const D = st.actDraft, name = D.name.trim();
     if(!name){ st.formErr = 'Name is required.'; render(); return; }
-    const fr = cleanFlow(st.flowDraft); if(fr.err){ st.formErr = fr.err; render(); return; }
     if(!(D.depts || []).length){ st.formErr = 'Tick at least one department.'; render(); return; }
-    const { from, to } = flowPlaces(fr.flow, '', '');
+    const df = {}; D.depts.forEach(id => { if(D.deptFlows && D.deptFlows[id]) df[id] = D.deptFlows[id]; });
+    const flow = df[D.depts[0]] || Object.values(df)[0] || defaultFlow({ id:'new', verb:'Do the work', from:'', to:'' });
+    const { from, to } = flowPlaces(flow, '', '');
     S.config.custom.push({ id:newId('x'), name, icon:D.icon.trim() || '📋', color:COLORS[D.color] || 'var(--instruments)',
-      depts:D.depts.slice(), dept:D.depts[0], from, to, verb:'Complete this task', checklist:[], flow:fr.flow, enabled:true });
-    saveConfig(); audit('Added activity', name + ' (' + pl(fr.flow.length, 'step') + ')'); st.addAct = false; resetActDraft(); flash('Activity added.'); render();
+      depts:D.depts.slice(), dept:D.depts[0], from, to, verb:'Complete this task', checklist:[], flow, deptFlows:df, enabled:true });
+    saveConfig(); audit('Added activity', name + ' (' + pl(D.depts.length, 'department') + ')'); st.addAct = false; resetActDraft(); flash('Activity added.'); render();
   },
   delCustom(d){
     const c = S.config.custom.find(x => x.id === d.id); if(!c) return;
@@ -492,13 +506,24 @@ const A = {
     if(!confirm('Replace the steps below with this activity’s standard steps? Your unsaved changes to the steps will be lost.')) return;
     const f = standardFlow(st.editAct); if(f){ st.flowDraft = JSON.parse(JSON.stringify(f)); st.editStep = null; st.preview = null; } render();
   },
+  deptEditSteps(d){
+    const D = st.actDraft, a = st.editAct ? actById(st.editAct) : null;
+    const src = (D.deptFlows && D.deptFlows[d.id]) || (a ? flowFor(a, d.id) : defaultFlow({ id:'new', verb:'Do the work', from:'', to:'' }));
+    st.stepDept = d.id; st.flowDraft = JSON.parse(JSON.stringify(src)); st.editStep = null; st.preview = null; st.formErr = ''; render();
+  },
+  stepsDone(){
+    const r = cleanFlow(st.flowDraft); if(r.err){ st.formErr = r.err; render(); return; }
+    st.actDraft.deptFlows = st.actDraft.deptFlows || {}; st.actDraft.deptFlows[st.stepDept] = r.flow;
+    A.stepsCancel();
+  },
+  stepsCancel(){ if(st.preview) st.preview.cancelled = true; st.preview = null; st.stepDept = null; st.flowDraft = []; st.editStep = null; st.formErr = ''; render(); },
   prevOpen(){
     const D = st.actDraft, r = cleanFlow(st.flowDraft);
     if(r.err){ st.formErr = r.err; render(); return; }
     st.formErr = ''; if(st.preview) st.preview.cancelled = true;
     const base = st.editAct ? actById(st.editAct) : null;
     st.preview = flowStart({ id:'preview', name:D.name.trim() || 'New activity', icon:base ? base.icon : (D.icon || '📋'), color:base ? base.color : (COLORS[D.color] || 'var(--instruments)'),
-      from:D.from.trim() || 'the start location', to:D.to.trim() || 'the drop-off location', flow:r.flow });
+      from:flowPlaces(r.flow, '', '').from || 'the start location', to:flowPlaces(r.flow, '', '').to || 'the drop-off location', flow:r.flow });
     render();
   },
   prevClose(){ if(st.preview) st.preview.cancelled = true; st.preview = null; render(); },
@@ -613,7 +638,7 @@ function onField(e){
     const set = new Set(st.actDraft.depts || []);
     if(t.checked) set.add(ds.dchk); else set.delete(ds.dchk);
     st.actDraft.depts = getDepartments().map(d => d.id).filter(id => set.has(id));   // keep the departments' own order
-    return;
+    render(); return;
   }
   if(ds.ad && st.actDraft){ st.actDraft[ds.ad] = t.value; return; }
   if(ds.sf){

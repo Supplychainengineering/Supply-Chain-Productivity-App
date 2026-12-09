@@ -250,3 +250,6 @@
 .modal-head{display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:6px;}
 .act-chk{margin:0 8px 0 0; font-size:12.5px;}
 .btn:disabled{opacity:.35; cursor:not-allowed;}
+
+.modal-top{z-index:950;}
+.dept-row{margin-top:9px; gap:8px;}

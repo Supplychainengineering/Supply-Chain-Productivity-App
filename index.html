@@ -36,7 +36,8 @@ function navItems(){
 const flowCtx = { render:() => render(), complete:run => completeTask(run) };
 function goHome(){ if(st.run) st.run.cancelled = true; st.screen = 'home'; st.activity = null; st.assignmentId = null; st.run = null; render(); }
 function startActivity(act, assignmentId){
-  st.activity = act; st.assignmentId = assignmentId || null; st.run = flowStart(act); st.screen = 'task';
+  const deptId = (!assignmentId && st.department && inDept(act, st.department)) ? st.department : act.dept;   // steps can differ by department
+  st.activity = act; st.assignmentId = assignmentId || null; st.run = flowStart(Object.assign({}, act, { flow:flowFor(act, deptId) })); st.run.deptId = deptId; st.screen = 'task';
   if(assignmentId){
     const as = S.assignments.find(x => x.id === assignmentId);
     if(as && as.status === 'assigned'){ as.status = 'in_progress'; as.startedAt = Date.now(); put('assignments', as); }
@@ -44,7 +45,7 @@ function startActivity(act, assignmentId){
   render();
 }
 function completeTask(run){
-  const a = run.act, deptId = (st.department && inDept(a, st.department)) ? st.department : a.dept, d = deptById(deptId), now = Date.now(), logId = newId('l');
+  const a = run.act, deptId = run.deptId || a.dept, d = deptById(deptId), now = Date.now(), logId = newId('l');
   const entry = {
     id:logId, employee:ME.name, userId:ME.id, department:d ? d.name : '', departmentId:deptId,
     activityId:a.id, activity:a.name, color:a.color, from:a.from, to:a.to,
