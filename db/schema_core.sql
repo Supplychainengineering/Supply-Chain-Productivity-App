@@ -180,7 +180,7 @@ create table if not exists udf_definitions (         -- gives each UDF column a 
 -- =====================================================================
 create table if not exists activities (
   activity_id         uuid primary key default gen_random_uuid(),
-  department_id       uuid not null references departments(department_id),
+  department_id       uuid not null references departments(department_id),   -- the first (main) department; all of them are in activity_departments
   code                text not null,                -- unique within a department (so within a hospital)
   name                text not null,
   description         text,
@@ -196,6 +196,14 @@ create table if not exists activities (
   updated_at          timestamptz not null default now(),
   unique (department_id, code)
 );
+
+create table if not exists activity_departments (   -- an activity can belong to several departments
+  activity_id   uuid not null references activities(activity_id) on delete cascade,
+  department_id uuid not null references departments(department_id),
+  primary key (activity_id, department_id)
+);
+insert into activity_departments (activity_id, department_id)
+select activity_id, department_id from activities on conflict do nothing;   -- fills it in for activities that already exist
 
 create table if not exists activity_versions (       -- a frozen copy of the steps, so history never changes
   version_id   uuid primary key default gen_random_uuid(),
