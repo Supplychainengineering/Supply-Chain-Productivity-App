@@ -243,3 +243,10 @@
     .qr-grid{grid-template-columns:repeat(3,1fr);}
     .qr-card{border:1px solid #999;}
   }
+
+/* pop-up editor (admin) */
+.modal-overlay{position:fixed; inset:0; z-index:900; background:rgba(4,12,22,.82); display:flex; align-items:flex-start; justify-content:center; padding:14px;}
+.modal-sheet{width:100%; max-width:720px; max-height:calc(100vh - 28px); overflow-y:auto; background:var(--surface); border:1px solid var(--instruments); border-radius:16px; padding:16px 16px 22px;}
+.modal-head{display:flex; align-items:center; justify-content:space-between; gap:10px; margin-bottom:6px;}
+.act-chk{margin:0 8px 0 0; font-size:12.5px;}
+.btn:disabled{opacity:.35; cursor:not-allowed;}

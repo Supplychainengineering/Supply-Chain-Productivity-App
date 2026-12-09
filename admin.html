@@ -124,7 +124,7 @@ function usersSection(){
 /* ----- activities ----- */
 function openActForm(a){
   resetActDraft();
-  st.actDraft = a ? { name:a.name, depts:deptsOf(a).slice(), from:a.from, to:a.to } : { name:'', icon:'📋', color:'Blue', depts:['nursing'], from:'', to:'' };
+  st.actDraft = a ? { name:a.name, depts:deptsOf(a).slice() } : { name:'', icon:'📋', color:'Blue', depts:[] };
   st.flowDraft = JSON.parse(JSON.stringify(a ? a.flow : defaultFlow({ id:'new', verb:'Do the work', from:'', to:'' })));
 }
 function stepForm(s){
@@ -157,7 +157,7 @@ function previewPanel(){
 function flowBuilder(){
   const f = st.flowDraft;
   return `<div class="sec-title" style="margin-top:20px;">Steps <span class="chip">${f.length}</span></div>
-    <div class="mini" style="margin-bottom:10px;">Workers go through these steps in order, top to bottom. Pick steps from the pool below, then use ↑ ↓ to set the order. Tip: write <b>{from}</b> or <b>{to}</b> in a step’s text to show this activity’s start or drop-off location.</div>
+    <div class="mini" style="margin-bottom:10px;">Workers go through these steps in order, top to bottom. Pick steps from the pool below, then use ↑ ↓ to set the order. The start and drop-off places are set here: in each location scan step, tap Edit and type the place in the location box. The first location scan is the start and the last is the drop-off.</div>
     ${st.preview ? previewPanel() : ''}
     ${f.map((s, i) => {
       const T = STEP_TYPES[s.type], open = st.editStep === s.id;
@@ -181,37 +181,38 @@ function flowBuilder(){
 }
 function actForm(a){
   const isNew = !a, D = st.actDraft || {};
-  return `<div class="panel" style="border-color:var(--instruments);">
-    <div class="sec-title" style="margin-top:0;">${isNew ? 'Add activity' : 'Edit activity'}</div>
+  return `<div class="modal-overlay"><div class="modal-sheet">
+    <div class="modal-head"><div class="sec-title" style="margin:0;">${isNew ? 'Add activity' : 'Edit activity'}</div>
+      <button class="btn sm" data-do="cancelAct" title="Close without saving">✕</button></div>
     <label class="f" style="margin-top:0;">Name</label><input type="text" data-ad="name" value="${esc(D.name)}" placeholder="e.g. Linen Cart Delivery">
     ${isNew ? `<label class="f">Icon (emoji)</label><input type="text" data-ad="icon" value="${esc(D.icon)}" maxlength="4">
     <label class="f">Color</label><select data-ad="color">${Object.keys(COLORS).map(k => `<option value="${k}" ${D.color === k ? 'selected' : ''}>${k}</option>`).join('')}</select>` : ''}
     <label class="f">Departments (tick every department that uses this activity)</label>
     ${getDepartments().map(d => `<label class="chk" style="margin-top:9px;"><input type="checkbox" data-dchk="${d.id}" ${(D.depts || []).includes(d.id) ? 'checked' : ''}> ${esc(d.icon)} ${esc(d.name)}${d.enabled ? '' : ' (hidden)'}</label>`).join('')}
-    <label class="f">Start location</label><input type="text" data-ad="from" value="${esc(D.from)}" placeholder="e.g. Linen Room · B1">
-    <label class="f">Drop-off location</label><input type="text" data-ad="to" value="${esc(D.to)}" placeholder="e.g. Core · OR Hallway">
     ${flowBuilder()}
     ${st.formErr ? `<div class="err" style="margin-top:14px;">${esc(st.formErr)}</div>` : ''}
     <div class="btn-row"><button class="btn primary" data-do="${isNew ? 'saveNewAct' : 'saveAct'}" data-id="${isNew ? '' : a.id}">Save activity</button>
       <button class="btn" data-do="cancelAct">Cancel</button>
       ${!isNew && !a.base ? `<button class="btn danger" data-do="delCustom" data-id="${a.id}">Delete activity</button>` : ''}</div>
-  </div>`;
+  </div></div>`;
+}
+function actModal(){
+  if(st.screen === 'overview' || st.section !== 'activities') return '';
+  return st.addAct ? actForm(null) : (st.editAct && actById(st.editAct) ? actForm(actById(st.editAct)) : '');
 }
 function activitiesSection(){
   const acts = getActivities();
   return `<div class="screen">${cfgHeader('Activities')}
-    <div class="mini" style="margin-bottom:10px;">Choose which activities operators see and build the steps of each one. The switch hides an activity without deleting it.</div>
+    <div class="mini" style="margin-bottom:10px;">Tick Active to show an activity to operators. Edit (available once it is ticked) opens its departments and steps, including the start and drop-off scans.</div>
     ${flashHtml()}
     <div class="btn-row" style="margin-top:0; margin-bottom:12px;"><button class="btn primary" data-do="toggleAddAct">＋ Add activity</button></div>
-    ${st.addAct ? actForm(null) : ''}
-    ${acts.length ? acts.map(a => st.editAct === a.id ? actForm(a) : `
-      <div class="panel" style="padding:11px 14px; ${a.enabled ? '' : 'opacity:.55;'}">
+    ${acts.length ? acts.map(a => `
+      <div class="panel" style="padding:11px 14px; ${a.enabled ? '' : 'opacity:.6;'}">
         <div class="row"><span style="font-size:20px;">${a.icon}</span>
           <div class="grow"><div style="font-weight:600; font-size:13.5px;">${esc(a.name)}${a.base ? '' : '<span class="tag-edited" style="color:var(--instruments); border-color:var(--line);">custom</span>'}</div>
-            <div class="mini">${esc(a.desc)} · ${pl(a.flow.length, 'step')}</div>
             <div class="mini">${deptsOf(a).map(x => esc((deptById(x) || {}).name || x)).join(' · ')}</div></div>
-          <button class="btn sm" data-do="editAct" data-id="${a.id}">Edit</button>
-          <button class="tog ${a.enabled ? 'on' : ''}" data-do="toggleAct" data-id="${a.id}" title="Show or hide for operators"></button></div>
+          <label class="chk act-chk" title="Tick to turn this activity on for operators"><input type="checkbox" data-do="toggleAct" data-id="${a.id}" ${a.enabled ? 'checked' : ''}> Active</label>
+          <button class="btn sm" data-do="editAct" data-id="${a.id}" ${a.enabled ? '' : 'disabled title="Tick Active first"'}>Edit</button></div>
       </div>`).join('') : '<div class="mini">No activities yet.</div>'}
   </div>`;
 }
@@ -363,11 +364,14 @@ function render(){
   let html;
   if(!ME){ html = loginView(); }
   else {
-    html = topbar() + (st.screen === 'overview' ? dashboardView(false) : configView()) + bottomNav();
+    html = topbar() + (st.screen === 'overview' ? dashboardView(false) : configView()) + bottomNav() + actModal();
   }
+  const oldSheet = root.querySelector('.modal-sheet'), sy = oldSheet ? oldSheet.scrollTop : 0;
   root.innerHTML = syncBanner() + html;
   lastKey = key;
   window.scrollTo(0, same ? y : 0);
+  const sheet = root.querySelector('.modal-sheet'); if(sheet) sheet.scrollTop = sy;
+  document.body.style.overflow = sheet ? 'hidden' : '';
 }
 
 /* ---------- actions ---------- */
@@ -450,20 +454,22 @@ const A = {
   },
   saveAct(d){
     const a = actById(d.id); if(!a) return; const D = st.actDraft;
-    const name = D.name.trim(), from = D.from.trim(), to = D.to.trim();
-    if(!name || !from || !to){ st.formErr = 'Name, start and drop-off locations are required.'; render(); return; }
+    const name = D.name.trim();
+    if(!name){ st.formErr = 'Name is required.'; render(); return; }
     const fr = cleanFlow(st.flowDraft); if(fr.err){ st.formErr = fr.err; render(); return; }
     if(!(D.depts || []).length){ st.formErr = 'Tick at least one department.'; render(); return; }
+    const pl2 = flowPlaces(fr.flow, a.from, a.to), from = pl2.from, to = pl2.to;
     const patch = { name, from, to, depts:D.depts.slice(), dept:D.depts[0], flow:fr.flow };
     if(a.base){ S.config.over[d.id] = Object.assign(S.config.over[d.id] || {}, patch); }
     else { Object.assign(S.config.custom.find(x => x.id === d.id), patch); }
     saveConfig(); audit('Edited activity', name + ' (' + pl(fr.flow.length, 'step') + ')'); st.editAct = null; resetActDraft(); flash('Activity saved. Workers get the new steps within a few seconds.'); render();
   },
   saveNewAct(){
-    const D = st.actDraft, name = D.name.trim(), from = D.from.trim(), to = D.to.trim();
-    if(!name || !from || !to){ st.formErr = 'Name, start and drop-off locations are required.'; render(); return; }
+    const D = st.actDraft, name = D.name.trim();
+    if(!name){ st.formErr = 'Name is required.'; render(); return; }
     const fr = cleanFlow(st.flowDraft); if(fr.err){ st.formErr = fr.err; render(); return; }
     if(!(D.depts || []).length){ st.formErr = 'Tick at least one department.'; render(); return; }
+    const { from, to } = flowPlaces(fr.flow, '', '');
     S.config.custom.push({ id:newId('x'), name, icon:D.icon.trim() || '📋', color:COLORS[D.color] || 'var(--instruments)',
       depts:D.depts.slice(), dept:D.depts[0], from, to, verb:'Complete this task', checklist:[], flow:fr.flow, enabled:true });
     saveConfig(); audit('Added activity', name + ' (' + pl(fr.flow.length, 'step') + ')'); st.addAct = false; resetActDraft(); flash('Activity added.'); render();

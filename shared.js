@@ -257,6 +257,7 @@ async function checkLogin(name, pin, allowedRoles, wrongRoleMsg){
 /* ---------- lookups (configuration-aware) ---------- */
 function appName(){ return S.config.settings.appName || DEFAULT_SETTINGS.appName; }
 function short(s){ return String(s).split(' · ')[0]; }
+function placesDesc(f, t){ return f && t ? short(f) + ' → ' + short(t) : (f || t ? short(f || t) : 'Custom activity'); }
 function getDepartments(){
   const base = DEPARTMENTS_BASE.map(d => { const o = S.config.depts[d.id] || {}; return Object.assign({}, d, o, { base:true, enabled:o.enabled !== false }); });
   const custom = S.config.customDepts.map(d => Object.assign({ enabled:true, base:false }, d));
@@ -269,12 +270,12 @@ function getActivities(){
     const m = Object.assign({}, a, o);
     m.depts = Array.isArray(o.depts) && o.depts.length ? o.depts : (o.dept ? [o.dept] : a.depts); m.dept = m.depts[0];
     m.enabled = o.enabled !== false; m.base = true;
-    if(o.from || o.to) m.desc = short(m.from) + ' → ' + short(m.to);
+    if(o.from || o.to) m.desc = placesDesc(m.from, m.to);
     m.flow = (o.flow && o.flow.length) ? o.flow : defaultFlow(m);
     return m;
   });
   const custom = S.config.custom.map(c => {
-    const m = Object.assign({ scanType:null, base:false, enabled:true, verb:'Complete this task' }, c, { desc:short(c.from) + ' → ' + short(c.to) });
+    const m = Object.assign({ scanType:null, base:false, enabled:true, verb:'Complete this task' }, c, { desc:placesDesc(c.from, c.to) });
     m.depts = Array.isArray(c.depts) && c.depts.length ? c.depts : [c.dept]; m.dept = m.depts[0];
     m.flow = (c.flow && c.flow.length) ? c.flow : defaultFlow(m);
     return m;
@@ -299,9 +300,10 @@ const STEP_TYPES = {
     defaults:{ label:'Confirm the work is done', hint:'', btn:'Done' },
     fields:[ ['label','What the worker sees','text'], ['hint','Extra help (optional)','textarea'], ['btn','Button text','text'] ] },
   scan: { icon:'▦', name:'Scan QR / barcode', desc:'Worker scans a location QR code or an item or PO barcode.',
-    defaults:{ label:'Scan the code', hint:'', kind:'qr', saveAs:'' },
+    defaults:{ label:'Scan the code', hint:'', kind:'qr', loc:'', saveAs:'' },
     fields:[ ['label','What the worker sees','text'], ['hint','Extra help (optional)','textarea'],
       ['kind','Type of code','select',[['qr','Location QR code'],['barcode','Item or PO barcode']]],
+      ['loc','Location this scan marks (for a location QR code, e.g. Linen Room · B1)','text'],
       ['saveAs','Save the scanned value as (optional, e.g. PO number)','text'] ] },
   text: { icon:'⌨️', name:'Type text', desc:'Worker types a short note, name, lot number or comment.',
     defaults:{ label:'Enter the details', hint:'', placeholder:'', long:false, required:true },
@@ -325,7 +327,7 @@ function newStep(type){ return Object.assign({ id:newId('s'), type }, JSON.parse
 function fieldKind(type, k){ const f = STEP_TYPES[type].fields.find(x => x[0] === k); return f ? f[2] : 'text'; }
 function stepSummary(s){
   const bits = [];
-  if(s.type === 'scan'){ bits.push(s.kind === 'barcode' ? 'barcode' : 'location QR'); if(s.saveAs) bits.push('saved as ' + s.saveAs); }
+  if(s.type === 'scan'){ bits.push(s.kind === 'barcode' ? 'barcode' : (s.loc ? 'QR · ' + s.loc : 'location QR')); if(s.saveAs) bits.push('saved as ' + s.saveAs); }
   if(s.type === 'checklist') bits.push((s.items || []).filter(x => String(x).trim()).length + ' items');
   if(s.type === 'choice') bits.push((s.options || []).filter(x => String(x).trim()).length + ' options');
   if(s.type === 'number' && s.unit) bits.push(s.unit);
@@ -341,18 +343,24 @@ function defaultFlow(a){
   else if(a.id === 'recalls') start = { type:'scan', label:'Scan Recalled Item', hint:'Scan the barcode on the recalled item to confirm the lot.', kind:'barcode', saveAs:'Item barcode' };
   else if(a.id === 'conversion') start = { type:'scan', label:'Scan Item Barcode', hint:'Scan the barcode of the item you are converting.', kind:'barcode', saveAs:'Item barcode' };
   else if(a.scanType === 'barcode') start = { type:'scan', label:'Scan Barcode', hint:'Scan the item barcode to begin.', kind:'barcode', saveAs:'' };
-  else start = { type:'scan', label:'{from}', hint:'Scan the location QR code at your starting point to begin the timer.', kind:'qr', saveAs:'' };
+  else start = { type:'scan', label:a.from ? '{from}' : 'Scan the start location', hint:'Scan the location QR code at your starting point to begin the timer.', kind:'qr', loc:a.from || '', saveAs:'' };
   const items = po ? a.poItems.map(i => i.name + ' · Qty ' + i.qty) : (a.checklist || []).filter(Boolean);
   const mid = items.length
     ? { type:'checklist', label:a.verb || 'Do the work', hint:po ? 'Put each item away to its shelf, then tick it off.' : '', items }
     : { type:'button', label:a.verb || 'Do the work', hint:'Press the button when the work is finished.', btn:'Done' };
-  const end = { type:'scan', label:'{to}', hint:'Scan the location QR at your drop-off point to close out this run.', kind:'qr', saveAs:'' };
+  const end = { type:'scan', label:a.to ? '{to}' : 'Scan the drop-off location', hint:'Scan the location QR at your drop-off point to close out this run.', kind:'qr', loc:a.to || '', saveAs:'' };
   return [start, mid, end].map((s, i) => Object.assign({ id:(a.id || 'x') + '_s' + (i + 1) }, s));
 }
 function standardFlow(id){
   const b = ACTIVITIES_BASE.find(x => x.id === id); if(!b) return null;
   const o = Object.assign({}, S.config.over[id] || {}); delete o.flow;
   return defaultFlow(Object.assign({}, b, o));
+}
+/* The start and drop-off places come from the location QR scan steps: first one = start, last one = drop-off. */
+function flowPlaces(flow, oldFrom, oldTo){
+  const q = (flow || []).filter(s => s.type === 'scan' && s.kind !== 'barcode' && String(s.loc || '').trim()).map(s => String(s.loc).trim());
+  if(!q.length) return { from:oldFrom || '', to:oldTo || '' };      // older steps without a place keep their saved places
+  return { from:q[0], to:q.length > 1 ? q[q.length - 1] : '' };
 }
 /* Checks and tidies a flow before it is saved. Returns { flow } or { err }. */
 function cleanFlow(flow){
@@ -398,6 +406,7 @@ function flowAdvance(run, ctx, entry){
 function simScan(run, s){
   const n = Math.floor(10000 + Math.random() * 89999);
   if(s.kind === 'barcode') return (/po/i.test((s.saveAs || '') + ' ' + s.label) ? 'PO-' : 'BC-') + n;
+  if(s.loc) return s.loc;
   if(/\{from\}/i.test(s.label)) return run.act.from;
   if(/\{to\}/i.test(s.label)) return run.act.to;
   return 'QR-' + n;
