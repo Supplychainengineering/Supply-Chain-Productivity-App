@@ -382,24 +382,24 @@ function createHandler(query){
     return r.rows[0].user_id;
   }
   async function workListsList(f){
-    const r = await query(`select l.list_id, l.title, l.reference, l.status, (extract(epoch from l.created_at) * 1000) as created_ms, u.username as created_by,
+    const r = await query(`select l.list_id, l.title, l.reference, l.status, l.kind, (extract(epoch from l.created_at) * 1000) as created_ms, u.username as created_by,
         count(i.item_id)::int as total, (count(i.item_id) filter (where i.status <> 'open'))::int as done
       from scp.work_lists l left join scp.work_items i on i.list_id = l.list_id left join scp.users u on u.user_id = l.created_by
       where l.facility_id = $1 group by l.list_id, u.username order by l.created_at desc limit 200`, [f.facility_id]);
-    return r.rows.map(x => ({ id:x.list_id, title:x.title, reference:x.reference || '', status:x.status, createdAt:Math.round(Number(x.created_ms)), createdBy:x.created_by || '', total:x.total, done:x.done }));
+    return r.rows.map(x => ({ id:x.list_id, kind:x.kind, title:x.title, reference:x.reference || '', status:x.status, createdAt:Math.round(Number(x.created_ms)), createdBy:x.created_by || '', total:x.total, done:x.done }));
   }
   async function workItemsList(f, forUser){
     const mine = isUuid(forUser);
     const base = `from scp.work_items i join scp.work_lists l on l.list_id = i.list_id
       where l.facility_id = $1 and (l.status = 'open' or l.created_at > now() - interval '90 days')` + (mine ? ' and i.assigned_to = $2' : '');
     const args = mine ? [f.facility_id, forUser] : [f.facility_id];
-    const r = await query(`select i.item_id, i.list_id, i.line_no, i.item_number, i.description, i.manufacturer, i.room, i.assigned_to, i.status, i.note,
+    const r = await query(`select i.item_id, i.list_id, i.line_no, i.item_number, i.description, i.manufacturer, i.room, i.assigned_to, i.status, i.note, i.new_item_number, i.new_description, i.replaced_qty::float8 as replaced_qty, i.uom_code,
         (select username from scp.users where user_id = i.completed_by) as done_by, (extract(epoch from i.completed_at) * 1000) as done_ms
       ${base} order by l.created_at desc, i.line_no limit 8000`, args);
     const bins = r.rows.length ? (await query(`select b.item_id, b.bin_code, b.quantity::float8 as qty from scp.work_item_bins b
       where b.item_id in (select i.item_id ${base}) order by b.bin_id`, args)).rows : [];
     return r.rows.map(x => ({ id:x.item_id, listId:x.list_id, no:x.line_no, itemNumber:x.item_number, description:x.description || '', manufacturer:x.manufacturer || '', room:x.room,
-      assignedTo:x.assigned_to || '', status:x.status, note:x.note || '', doneBy:x.done_by || '', doneAt:x.done_ms ? Math.round(Number(x.done_ms)) : 0,
+      assignedTo:x.assigned_to || '', status:x.status, note:x.note || '', newItem:x.new_item_number || '', newDescription:x.new_description || '', qty:x.replaced_qty, uom:x.uom_code || '', doneBy:x.done_by || '', doneAt:x.done_ms ? Math.round(Number(x.done_ms)) : 0,
       bins:bins.filter(b => b.item_id === x.item_id).map(b => ({ bin:b.bin_code, qty:b.qty })) }));
   }
   async function workListsPut(f, id, d){
@@ -416,29 +416,42 @@ function createHandler(query){
     const items = Array.isArray(d.items) ? d.items : [];
     if(!items.length) throw bad('The work list has no rows.');
     if(items.length > 5000) throw bad('A work list can hold up to 5,000 rows.');
-    const rows = items.map((x, i) => ({ no:i + 1, item:clean(x.itemNumber), desc:clean(x.description), mfr:clean(x.manufacturer), room:clean(x.room) }));
+    const kind = d.kind === 'conversion' ? 'conversion' : 'recall';
+    const rows = items.map((x, i) => ({ no:i + 1, item:clean(x.itemNumber), desc:clean(x.description), mfr:clean(x.manufacturer), room:clean(x.room), nitem:clean(x.newItemNumber), ndesc:clean(x.newDescription) }));
+    if(kind === 'conversion'){ const k = rows.findIndex(x => !x.nitem); if(k >= 0) throw bad('Row ' + (k + 1) + ' needs the new item number.'); }
     const badRow = rows.findIndex(x => !x.item || !x.room);
     if(badRow >= 0) throw bad('Row ' + (badRow + 1) + ' needs an item number and a room.');
-    await query('insert into scp.work_lists (list_id, facility_id, title, reference, created_by) values ($1,$2,$3,$4,$5)', [id, f.facility_id, title.slice(0, 120), clean(d.reference) ? String(d.reference).trim().slice(0, 60) : null, by]);
+    await query('insert into scp.work_lists (list_id, facility_id, title, reference, created_by, kind) values ($1,$2,$3,$4,$5,$6)', [id, f.facility_id, title.slice(0, 120), clean(d.reference) ? String(d.reference).trim().slice(0, 60) : null, by, kind]);
     try{
       for(let i = 0; i < rows.length; i += 250){
         const part = rows.slice(i, i + 250), params = [id], vals = [];
-        part.forEach(x => { const b = params.length; params.push(x.no, x.item.slice(0, 60), x.desc ? x.desc.slice(0, 300) : null, x.mfr ? x.mfr.slice(0, 120) : null, x.room.slice(0, 120));
-          vals.push(`($1::uuid,$${b+1},$${b+2},$${b+3},$${b+4},$${b+5})`); });
-        await query(`insert into scp.work_items (list_id, line_no, item_number, description, manufacturer, room) values ${vals.join(',')}`, params);
+        part.forEach(x => { const b = params.length; params.push(x.no, x.item.slice(0, 60), x.desc ? x.desc.slice(0, 300) : null, x.mfr ? x.mfr.slice(0, 120) : null, x.room.slice(0, 120), x.nitem ? x.nitem.slice(0, 60) : null, x.ndesc ? x.ndesc.slice(0, 300) : null);
+          vals.push(`($1::uuid,$${b+1},$${b+2},$${b+3},$${b+4},$${b+5},$${b+6},$${b+7})`); });
+        await query(`insert into scp.work_items (list_id, line_no, item_number, description, manufacturer, room, new_item_number, new_description) values ${vals.join(',')}`, params);
       }
     }catch(e){ await query('delete from scp.work_lists where list_id = $1', [id]); throw e; }
   }
   async function workItemsPut(f, id, d){
     if(!isUuid(id)) throw bad('Bad item id.');
-    const it = await query(`select i.item_id from scp.work_items i join scp.work_lists l on l.list_id = i.list_id where i.item_id = $1 and l.facility_id = $2`, [id, f.facility_id]);
+    const it = await query(`select i.item_id, l.kind from scp.work_items i join scp.work_lists l on l.list_id = i.list_id where i.item_id = $1 and l.facility_id = $2`, [id, f.facility_id]);
     if(!it.rows[0]) throw new HttpError(404, 'That work item was not found.');
     if(d.reopen){ await supervisorId(f, d.userId); await query('delete from scp.work_item_bins where item_id = $1', [id]);
-      await query("update scp.work_items set status = 'open', note = null, completed_by = null, completed_at = null where item_id = $1", [id]); return; }
+      await query("update scp.work_items set status = 'open', note = null, replaced_qty = null, uom_code = null, completed_by = null, completed_at = null where item_id = $1", [id]); return; }
     const r = d.result || {};
     const u = await query('select u.user_id from scp.users u where u.user_id = $2 and ' + MEMBER('u'), [f.facility_id, String(r.userId || '')]);
     if(!isUuid(r.userId) || !u.rows[0]) throw new HttpError(403, 'That user belongs to another hospital.');
     const status = r.status === 'not_found' ? 'not_found' : 'found';
+    if(it.rows[0].kind === 'conversion'){          // swap: how many were replaced, in which unit of measure
+      let qty = 0, uom = null;
+      if(status === 'found'){
+        qty = Number(r.qty); uom = clean(r.uom) ? String(r.uom).trim().toUpperCase() : '';
+        if(!isFinite(qty) || qty <= 0) throw bad('Enter how many were replaced (more than 0), or mark the item not found.');
+        if(!uom || !(await query('select 1 from scp.units_of_measure where uom_code = $1', [uom])).rows[0]) throw bad('Pick the unit of measure.');
+      }
+      await query('update scp.work_items set status = $2, note = $3, replaced_qty = $4, uom_code = $5, completed_by = $6, completed_at = now() where item_id = $1',
+        [id, status, clean(r.note) ? String(r.note).trim().slice(0, 300) : null, status === 'found' ? qty : 0, uom || null, u.rows[0].user_id]);
+      return;
+    }
     const bins = status === 'found' ? (Array.isArray(r.bins) ? r.bins : []).map(b => ({ bin:clean(b.bin), qty:Number(b.qty) })) : [];
     if(status === 'found' && !bins.length) throw bad('Scan at least one bin and enter the quantity, or mark the item not found.');
     if(bins.some(b => !b.bin || !isFinite(b.qty) || b.qty < 0)) throw bad('Each bin needs a bin number and a quantity of 0 or more.');
