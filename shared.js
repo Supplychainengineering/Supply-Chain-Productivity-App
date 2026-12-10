@@ -670,6 +670,33 @@ function downloadText(name, text){
   a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
 }
 /* rows → [{itemNumber, description, manufacturer, room}] plus problems. Columns are found by their names: Item #, Description, Manufacturer, Room Name. */
+const UOMS = [['EA','Each'],['BX','Box'],['CS','Case'],['PK','Pack'],['BG','Bag'],['RL','Roll'],['PR','Pair'],['ST','Set']];
+function readConversionRows(grid){
+  const out = { items:[], problems:[] };
+  if(!grid.length){ out.problems.push('The file is empty.'); return out; }
+  const norm = s => String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]/g, '');
+  const head = grid[0].map(norm), find = (...names) => head.findIndex(h => names.some(n => h === n));
+  const ci = { old:find('olditem', 'olditemnumber', 'olditemno', 'currentitem', 'currentitemnumber'), oldDesc:find('olddescription', 'currentdescription'),
+    nw:find('newitem', 'newitemnumber', 'newitemno'), nwDesc:find('newdescription'), room:find('roomname', 'room', 'location') };
+  const need = [['old', 'Old Item #'], ['nw', 'New Item #'], ['room', 'Room Name']].filter(x => ci[x[0]] < 0);
+  need.forEach(x => out.problems.push('No “' + x[1] + '” column found in the first row.'));
+  if(out.problems.length) return out;
+  const seen = new Set();
+  grid.slice(1).forEach((r, i) => {
+    const g = k => ci[k] >= 0 ? String(r[ci[k]] == null ? '' : r[ci[k]]).trim() : '';
+    const x = { itemNumber:g('old'), description:g('oldDesc'), newItemNumber:g('nw'), newDescription:g('nwDesc'), room:g('room'), manufacturer:'' };
+    if(!x.itemNumber && !x.newItemNumber && !x.room) return;
+    const miss = !x.itemNumber ? 'Old Item #' : !x.newItemNumber ? 'New Item #' : !x.room ? 'Room Name' : '';
+    if(miss){ out.problems.push('Row ' + (i + 2) + ' is missing the ' + miss + '.'); return; }
+    const key = x.itemNumber + '|' + x.room.toLowerCase();
+    if(seen.has(key)){ out.problems.push('Row ' + (i + 2) + ': ' + x.itemNumber + ' is listed twice for ' + x.room + ' (kept once).'); return; }
+    seen.add(key); out.items.push(x);
+  });
+  if(!out.items.length) out.problems.push('No usable rows were found.');
+  if(out.items.length > 5000) out.problems.push('A list can hold up to 5,000 rows. This one has ' + out.items.length + '.');
+  return out;
+}
+function conversionTemplateCsv(){ return csvText([['Old Item #', 'Old Description', 'New Item #', 'New Description', 'Room Name'], ['100234', 'Bone screw 3.5mm (box of 10)', '100235', 'Bone screw 3.5mm (box of 20)', 'OR 1'], ['100234', 'Bone screw 3.5mm (box of 10)', '100235', 'Bone screw 3.5mm (box of 20)', 'OR 2']]); }
 function readWorkRows(grid){
   const out = { items:[], problems:[] };
   if(!grid.length){ out.problems.push('The file is empty.'); return out; }
@@ -696,6 +723,7 @@ function readWorkRows(grid){
 function workTemplateCsv(){ return csvText([['Item #', 'Description', 'Manufacturer Name', 'Room Name'], ['100234', 'Bone screw 3.5mm', 'Acme Ortho', 'OR 1'], ['100234', 'Bone screw 3.5mm', 'Acme Ortho', 'OR 2'], ['100877', 'Suture 2-0', 'Medline', 'Core · OR Hallway']]); }
 /* One line per bin (or one line for an item with no bin), with who did it and when. */
 function workResultsCsv(list){
+  if(list.kind === 'conversion') return conversionResultsCsv(list);
   const rows = [['Recall', 'Reference', 'Item #', 'Description', 'Manufacturer', 'Room', 'Status', 'Bin #', 'Quantity', 'Completed by', 'Date', 'Time', 'Note']];
   S.workitems.filter(i => i.listId === list.id).forEach(i => {
     const d = i.doneAt ? new Date(i.doneAt) : null, date = d ? d.toLocaleDateString() : '', time = d ? d.toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) : '';
@@ -703,6 +731,15 @@ function workResultsCsv(list){
     const base = [list.title, list.reference, i.itemNumber, i.description, i.manufacturer, i.room, st];
     if(i.bins.length) i.bins.forEach(b => rows.push(base.concat([b.bin, b.qty, i.doneBy, date, time, i.note])));
     else rows.push(base.concat(['', i.status === 'not_found' ? 0 : '', i.doneBy, date, time, i.note]));
+  });
+  return csvText(rows);
+}
+function conversionResultsCsv(list){
+  const rows = [['Conversion', 'Reference', 'Old Item #', 'Old Description', 'New Item #', 'New Description', 'Room', 'Status', 'Quantity replaced', 'Unit of measure', 'Completed by', 'Date', 'Time', 'Note']];
+  S.workitems.filter(i => i.listId === list.id).forEach(i => {
+    const d = i.doneAt ? new Date(i.doneAt) : null;
+    rows.push([list.title, list.reference, i.itemNumber, i.description, i.newItem, i.newDescription, i.room, i.status === 'found' ? 'Replaced' : i.status === 'not_found' ? 'None found' : 'Open',
+      i.status === 'open' ? '' : (i.qty == null ? 0 : i.qty), i.uom, i.doneBy, d ? d.toLocaleDateString() : '', d ? d.toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) : '', i.note]);
   });
   return csvText(rows);
 }

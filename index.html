@@ -23,7 +23,7 @@ const ALLOWED = {
 function sessionRoleOk(u){ return !!ALLOWED[u.role]; }
 function forceSignOut(){ ME = null; sessionSet('user', null); st.screen = 'login'; st.department = null; st.loginError = 'Your account was changed. Please sign in again.'; render(); }
 const st = {
-  screen:'login', rm:null, up:null, listId:null, openRoom:null, department:null, activity:null, assignmentId:null, run:null,
+  screen:'login', kindFilter:null, rm:null, up:null, listId:null, openRoom:null, department:null, activity:null, assignmentId:null, run:null,
   loginName:'', loginError:'', showDemo:false, busy:false,
 };
 function selfStart(){ return S.config.settings.allowSelfStart; }
@@ -102,7 +102,7 @@ function bottomNav(){
 }
 function recallCard(){
   const n = API ? myRooms().filter(r => r.open > 0).length : 0;
-  return n ? `<div class="assign-card" style="--accent:var(--recalls)" data-do="openRecalls"><span class="icon">🚨</span><div class="grow"><div class="name">Recall rooms to check</div><div class="mini">${n} room${n === 1 ? '' : 's'} assigned to you</div></div><span class="chev">›</span></div>` : '';
+  return n ? `<div class="assign-card" style="--accent:var(--recalls)" data-do="openRecalls"><span class="icon">🚨</span><div class="grow"><div class="name">Rooms to check</div><div class="mini">${n} room${n === 1 ? '' : 's'} assigned to you</div></div><span class="chev">›</span></div>` : '';
 }
 function deptView(){
   return `<div class="screen">
@@ -228,23 +228,24 @@ function myRooms(){      // the rooms assigned to me on open lists
   S.workitems.filter(i => i.assignedTo === ME.id).forEach(i => {
     const l = listById(i.listId); if(!l || l.status !== 'open') return;
     const k = i.listId + '|' + i.room;
-    if(!m.has(k)) m.set(k, { listId:i.listId, title:l.title, reference:l.reference, room:i.room, total:0, open:0 });
+    if(!m.has(k)) m.set(k, { listId:i.listId, kind:l.kind || 'recall', title:l.title, reference:l.reference, room:i.room, total:0, open:0 });
     const r = m.get(k); r.total++; if(i.status === 'open') r.open++;
   });
   return [...m.values()];
 }
 function recallsView(){
-  const rooms = myRooms(), todo = rooms.filter(r => r.open > 0), done = rooms.filter(r => r.open === 0);
+  const kf = st.kindFilter, KL = { recall:'Recalls', conversion:'Item conversion' };
+  const rooms = myRooms().filter(r => !kf || r.kind === kf), todo = rooms.filter(r => r.open > 0), done = rooms.filter(r => r.open === 0);
   const card = r => `<div class="assign-card" style="--accent:var(--recalls)" data-do="openRoom" data-list="${r.listId}" data-room="${esc(r.room)}">
-      <span class="icon">🚪</span><div class="grow"><div class="name">${esc(r.room)}</div>
-      <div class="mini">${esc(r.title)}${r.reference ? ' · ' + esc(r.reference) : ''} · ${r.open} of ${r.total} item${r.total === 1 ? '' : 's'} left</div></div><span class="chev">›</span></div>`;
+      <span class="icon">${r.kind === 'conversion' ? '🔄' : '🚪'}</span><div class="grow"><div class="name">${esc(r.room)}</div>
+      <div class="mini">${kf ? '' : (KL[r.kind] || '') + ' · '}${esc(r.title)}${r.reference ? ' · ' + esc(r.reference) : ''} · ${r.open} of ${r.total} item${r.total === 1 ? '' : 's'} left</div></div><span class="chev">›</span></div>`;
   return `<div class="screen">
-    <div class="task-header"><button class="back-btn" data-do="back">←</button><div><div class="task-title">🚨 Recalls</div><div class="task-sub">${esc(ME.name)}</div></div></div>
+    <div class="task-header"><button class="back-btn" data-do="back">←</button><div><div class="task-title">${kf === 'conversion' ? '🔄 Item conversion' : kf === 'recall' ? '🚨 Recalls' : '🚪 Room work'}</div><div class="task-sub">${esc(ME.name)}</div></div></div>
     ${flashHtml()}
     ${todo.length ? `<div class="sec-title" style="margin-top:6px;">Your rooms <span class="chip prog">${todo.length}</span></div>${todo.map(card).join('')}`
-      : '<div class="empty-dept"><span class="icon">📭</span>No recall rooms are assigned to you right now.<br>Your supervisor assigns rooms after uploading the recall list.</div>'}
+      : '<div class="empty-dept"><span class="icon">📭</span>No rooms are assigned to you right now.<br>Your supervisor assigns rooms after uploading the list.</div>'}
     ${done.length ? `<div class="sec-title">Finished</div>${done.map(r => `<div class="panel" style="padding:10px 14px;"><span class="chip ok">Done</span> <b style="margin-left:6px;">${esc(r.room)}</b> <span class="mini">· ${esc(r.title)}</span></div>`).join('')}` : ''}
-    ${getActivities().some(a => a.id === 'recalls') ? '<div class="mini" style="margin-top:14px;"><a data-do="oneOffRecall">Pull a single recalled item (no list)</a></div>' : ''}
+    ${kf && getActivities().some(a => a.id === (kf === 'conversion' ? 'conversion' : 'recalls')) ? `<div class="mini" style="margin-top:14px;"><a data-do="oneOffRecall">${kf === 'conversion' ? 'Convert a single item (no list)' : 'Pull a single recalled item (no list)'}</a></div>` : ''}
   </div>`;
 }
 function roomItems(){ const rm = st.rm; return S.workitems.filter(i => i.assignedTo === ME.id && i.listId === rm.listId && sameRoom(i.room, rm.room)); }
@@ -259,7 +260,16 @@ function roomView(){
       <button class="primary-btn" style="margin-top:12px;" data-do="rmScanRoom">📷 Scan room QR</button></div>`;
   } else if(rm.cur){
     const it = items.find(i => i.id === rm.cur);
-    body = it ? `<div class="panel">
+    body = it && l && l.kind === 'conversion' ? `<div class="panel">
+      <div class="mini">Take out</div><div style="font-weight:600; font-size:16px;">${esc(it.itemNumber)}</div><div class="mini">${esc(it.description)}</div>
+      <div class="mini" style="margin-top:10px;">Put in</div><div style="font-weight:600; font-size:16px;">${esc(it.newItem)}</div><div class="mini">${esc(it.newDescription)}</div>
+      <label class="f">Quantity replaced</label><input type="number" id="rm_qty" inputmode="decimal" min="0" value="${esc(rm.qty)}" placeholder="0">
+      <label class="f">Unit of measure</label><select id="rm_uom"><option value="">Choose…</option>${UOMS.map(u => `<option value="${u[0]}" ${rm.uom === u[0] ? 'selected' : ''}>${u[0]} · ${u[1]}</option>`).join('')}</select>
+      ${rm.err ? `<div class="err" style="margin-top:8px;">${esc(rm.err)}</div>` : ''}
+      <button class="primary-btn" style="margin-top:12px;" data-do="rmSaveConv" ${st.busy ? 'disabled' : ''}>${st.busy ? 'Saving…' : 'Save item'}</button>
+      <button class="btn block" style="margin-top:8px;" data-do="rmNotFound" ${st.busy ? 'disabled' : ''}>None found in this room</button>
+      <div class="mini" style="margin-top:10px; text-align:center;"><a data-do="rmCancelItem">Back to the list</a></div>
+    </div>` : it ? `<div class="panel">
       <div style="font-weight:600; font-size:16px;">${esc(it.itemNumber)}</div>
       <div class="mini">${esc(it.description)}${it.manufacturer ? ' · ' + esc(it.manufacturer) : ''}</div>
       ${rm.bins.length ? `<div style="margin-top:10px;">${rm.bins.map((b, n) => `<div class="row" style="padding:6px 0; border-top:1px solid var(--line);"><div class="grow">Bin <b>${esc(b.bin)}</b></div><div>× <b>${esc(b.qty)}</b></div><button class="btn sm danger" data-do="rmDelBin" data-n="${n}">✕</button></div>`).join('')}</div>` : ''}
@@ -276,9 +286,9 @@ function roomView(){
   } else {
     body = items.map(i => `<div class="panel" style="padding:12px 14px;" ${i.status === 'open' ? `data-do="rmPick" data-id="${i.id}"` : ''}>
       <div class="row"><div class="grow"><div style="font-weight:600;">${esc(i.itemNumber)}</div><div class="mini">${esc(i.description)}${i.manufacturer ? ' · ' + esc(i.manufacturer) : ''}</div>
-      ${i.status === 'found' ? `<div class="mini">${i.bins.map(b => 'Bin ' + esc(b.bin) + ' × ' + esc(b.qty)).join(' · ')}</div>` : ''}</div>
-      ${i.status === 'open' ? '<span class="chev">›</span>' : i.status === 'found' ? '<span class="chip ok">Found</span>' : '<span class="chip">Not found</span>'}</div></div>`).join('')
-      + '<div class="mini" style="text-align:center;">Tap an item, scan its bin and enter the quantity.</div>';
+      ${l && l.kind === 'conversion' ? `<div class="mini">→ ${esc(i.newItem)}${i.status === 'found' ? ' · replaced ' + esc(i.qty) + ' ' + esc(i.uom) : ''}</div>` : i.status === 'found' ? `<div class="mini">${i.bins.map(b => 'Bin ' + esc(b.bin) + ' × ' + esc(b.qty)).join(' · ')}</div>` : ''}</div>
+      ${i.status === 'open' ? '<span class="chev">›</span>' : i.status === 'found' ? `<span class="chip ok">${l && l.kind === 'conversion' ? 'Replaced' : 'Found'}</span>` : '<span class="chip">' + (l && l.kind === 'conversion' ? 'None' : 'Not found') + '</span>'}</div></div>`).join('')
+      + `<div class="mini" style="text-align:center;">${l && l.kind === 'conversion' ? 'Tap an item, swap it and enter how many you replaced.' : 'Tap an item, scan its bin and enter the quantity.'}</div>`;
   }
   return `<div class="screen" style="--accent:var(--recalls)">
     <div class="task-header"><button class="back-btn" data-do="rmBack">←</button><div><div class="task-title">🚪 ${esc(rm.room)}</div><div class="task-sub">${l ? esc(l.title) : ''}</div></div></div>
@@ -289,14 +299,16 @@ async function rmSaveResult(it, res){
   try{
     await apiCall({ op:'put', table:'workitems', id:it.id, data:{ result:Object.assign({ userId:ME.id }, res) } });
     it.status = res.status; it.bins = res.bins || []; it.note = res.note || ''; it.doneBy = ME.name; it.doneAt = Date.now();
-    rm.steps.push({ sid:'item-' + (rm.steps.length + 1), type:'text', label:'Item ' + it.itemNumber, value:res.status === 'found' ? it.bins.map(b => 'Bin ' + b.bin + ' × ' + b.qty).join('; ') : 'Not found', secs:0, at:Date.now() });
-    rm.cur = null; rm.bins = []; rm.bin = ''; rm.qty = '';
+    if(res.qty != null){ it.qty = res.qty; it.uom = res.uom; } else if(res.status === 'not_found'){ it.qty = 0; it.uom = ''; }
+    const conv = (listById(rm.listId) || {}).kind === 'conversion';
+    rm.steps.push({ sid:'item-' + (rm.steps.length + 1), type:'text', label:'Item ' + it.itemNumber, value:res.status === 'found' ? (conv ? it.qty + ' ' + it.uom + ' → ' + it.newItem : it.bins.map(b => 'Bin ' + b.bin + ' × ' + b.qty).join('; ')) : (conv ? 'None found' : 'Not found'), secs:0, at:Date.now() });
+    rm.cur = null; rm.bins = []; rm.bin = ''; rm.qty = ''; rm.uom = '';
   }catch(e){ rm.err = 'Not saved: ' + (e.message || e) + ' Try again.'; }
   st.busy = false;
   if(!rm.err && !roomItems().some(i => i.status === 'open')) finishRoom(); else render();
 }
 function finishRoom(){
-  const rm = st.rm, a = actById('recalls'), now = Date.now();
+  const rm = st.rm, a = actById((listById(rm.listId) || {}).kind === 'conversion' ? 'conversion' : 'recalls'), now = Date.now();
   if(a){
     const deptId = (st.department && inDept(a, st.department)) ? st.department : a.dept, d = deptById(deptId);
     put('logs', { id:newId('l'), employee:ME.name, userId:ME.id, department:d ? d.name : '', departmentId:deptId, activityId:a.id, activity:a.name, color:a.color,
@@ -310,12 +322,13 @@ function finishRoom(){
 function listsView(){
   if(!API) return '<div class="screen"><div class="panel"><b>Recall lists need the shared database.</b><div class="mini" style="margin-top:4px;">They are available once the app is connected to Neon.</div></div></div>';
   if(st.listId && listById(st.listId)) return listDetailView(listById(st.listId));
-  const up = st.up;
+  const up = st.up, conv = !!up && up.kind === 'conversion';
   const upload = `<div class="panel">
-      <div style="font-weight:600; margin-bottom:2px;">New recall list</div>
-      <div class="mini">Upload a spreadsheet (.xlsx or .csv) with the columns <b>Item #, Description, Manufacturer Name, Room Name</b>. <a data-do="dlTemplate">Download a template</a></div>
-      <label class="f">Title</label><input type="text" id="up_title" value="${esc(up ? up.title : '')}" placeholder="e.g. Bone screw recall">
-      <label class="f">Recall reference (optional)</label><input type="text" id="up_ref" value="${esc(up ? up.ref : '')}" placeholder="e.g. FDA Z-1234-2026">
+      <div style="font-weight:600; margin-bottom:2px;">New work list</div>
+      <label class="f" style="margin-top:6px;">Type of work</label><select id="up_kind"><option value="recall">Recall (find the item, scan bins, count)</option><option value="conversion" ${conv ? 'selected' : ''}>Item conversion (replace the old item with the new one)</option></select>
+      <div class="mini" style="margin-top:8px;">Upload a spreadsheet (.xlsx or .csv) with the columns ${conv ? '<b>Old Item #, Old Description, New Item #, New Description, Room Name</b>' : '<b>Item #, Description, Manufacturer Name, Room Name</b>'}. <a data-do="dlTemplate">Download a template</a></div>
+      <label class="f">Title</label><input type="text" id="up_title" value="${esc(up ? up.title : '')}" placeholder="${conv ? 'e.g. Bone screw box of 20 conversion' : 'e.g. Bone screw recall'}">
+      <label class="f">${conv ? 'Reference (optional)' : 'Recall reference (optional)'}</label><input type="text" id="up_ref" value="${esc(up ? up.ref : '')}" placeholder="e.g. FDA Z-1234-2026">
       <label class="f">Spreadsheet</label><input type="file" id="up_file" accept=".csv,.xlsx,.xls,text/csv">
       ${up && up.file ? `<div class="mini" style="margin-top:8px;"><b>${esc(up.file)}</b>: ${up.items.length} line${up.items.length === 1 ? '' : 's'} in ${new Set(up.items.map(i => i.room.toLowerCase())).size} room(s)</div>` : ''}
       ${up && up.problems.length ? `<div class="err" style="margin-top:8px;">${up.problems.slice(0, 6).map(esc).join('<br>')}${up.problems.length > 6 ? '<br>and ' + (up.problems.length - 6) + ' more.' : ''}</div>` : ''}
@@ -325,7 +338,7 @@ function listsView(){
   return `<div class="screen"><div class="section-title" style="margin-bottom:12px;">Recalls${roleTag(ME)}</div>${flashHtml()}${upload}
     <div class="sec-title">Work lists <span class="chip">${lists.length}</span></div>
     ${lists.length ? lists.map(l => `<div class="panel" style="padding:12px 14px;" data-do="openList" data-id="${l.id}">
-      <div class="row"><div class="grow"><div style="font-weight:600;">${esc(l.title)}</div><div class="mini">${l.reference ? esc(l.reference) + ' · ' : ''}${fmtDateTime(l.createdAt)}</div></div>
+      <div class="row"><div class="grow"><div style="font-weight:600;">${l.kind === 'conversion' ? '🔄 ' : '🚨 '}${esc(l.title)}</div><div class="mini">${l.kind === 'conversion' ? 'Item conversion · ' : 'Recall · '}${l.reference ? esc(l.reference) + ' · ' : ''}${fmtDateTime(l.createdAt)}</div></div>
       ${l.status === 'closed' ? '<span class="chip">Closed</span>' : l.done === l.total ? '<span class="chip ok">Complete</span>' : '<span class="chip prog">Open</span>'}<span class="chev">›</span></div>
       <div style="height:6px; background:var(--line); border-radius:4px; margin-top:8px; overflow:hidden;"><div style="height:100%; width:${l.total ? Math.round(l.done * 100 / l.total) : 0}%; background:var(--good);"></div></div>
       <div class="mini" style="margin-top:4px;">${l.done} of ${l.total} items checked</div></div>`).join('') : '<div class="empty-log" style="padding:14px 0;">No lists yet. Upload your first one above.</div>'}</div>`;
@@ -345,7 +358,7 @@ function listDetailView(l){
         ${d === r.items.length ? '<span class="chip ok">Done</span>' : ''}</div>
       <select data-wl="room" data-room="${esc(r.room)}" ${closed || d === r.items.length ? 'disabled' : ''} style="margin-top:8px;">${mixed ? '<option value="__mixed" selected>Several people</option>' : ''}${opts(one)}</select>
       ${open ? r.items.map(i => `<div style="border-top:1px solid var(--line); margin-top:8px; padding-top:8px;" class="mini"><b>${esc(i.itemNumber)}</b> ${esc(i.description)}<br>
-        ${i.status === 'open' ? 'Not checked yet' : i.status === 'not_found' ? 'Not found' : i.bins.map(b => 'Bin ' + esc(b.bin) + ' × ' + esc(b.qty)).join(' · ')}${i.doneBy ? ' · ' + esc(i.doneBy) + ' · ' + fmtDateTime(i.doneAt) : ''}
+        ${l.kind === 'conversion' ? '→ <b>' + esc(i.newItem) + '</b> · ' : ''}${i.status === 'open' ? 'Not checked yet' : i.status === 'not_found' ? (l.kind === 'conversion' ? 'None found' : 'Not found') : l.kind === 'conversion' ? 'Replaced ' + esc(i.qty) + ' ' + esc(i.uom) : i.bins.map(b => 'Bin ' + esc(b.bin) + ' × ' + esc(b.qty)).join(' · ')}${i.doneBy ? ' · ' + esc(i.doneBy) + ' · ' + fmtDateTime(i.doneAt) : ''}
         ${i.status !== 'open' && !closed ? ` <a data-do="reopenItem" data-id="${i.id}">Re-open</a>` : ''}</div>`).join('') : ''}
     </div>`;
   };
@@ -369,7 +382,7 @@ async function listAssign(listId, rooms, userId){
   render();
 }
 async function readUpload(file){
-  const up = st.up = { title:(el('up_title') || {}).value || '', ref:(el('up_ref') || {}).value || '', file:file.name, items:[], problems:[] };
+  const up = st.up = { kind:(st.up && st.up.kind) || 'recall', title:(el('up_title') || {}).value || '', ref:(el('up_ref') || {}).value || '', file:file.name, items:[], problems:[] };
   try{
     let grid;
     if(/\.xlsx?$/i.test(file.name)){
@@ -377,7 +390,7 @@ async function readUpload(file){
       const wb = XLSX.read(await file.arrayBuffer(), { type:'array' });
       grid = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header:1, raw:false, defval:'' });
     } else grid = csvParse(await file.text());
-    const r = readWorkRows(grid); up.items = r.items; up.problems = r.problems;
+    const r = up.kind === 'conversion' ? readConversionRows(grid) : readWorkRows(grid); up.items = r.items; up.problems = r.problems;
     if(!up.title) up.title = file.name.replace(/\.[^.]+$/, '');
   }catch(e){ up.problems = ['Could not read that file: ' + (e.message || e)]; }
   render();
@@ -431,9 +444,9 @@ const A = {
   nav(d){ st.screen = (d.id === 'home' && !st.department && selfStart()) ? 'dept' : d.id; render(); },
   pickDept(d){ st.department = d.id; st.screen = 'home'; render(); },
   changeDept(){ st.department = null; st.screen = 'dept'; render(); },
-  startAct(d){ const a = actById(d.id); if(!a) return; if(a.id === 'recalls' && API){ st.screen = 'recalls'; render(); return; } startActivity(a, null); },
-  oneOffRecall(){ const a = actById('recalls'); if(a) startActivity(a, null); },
-  openRecalls(){ st.screen = 'recalls'; render(); },
+  startAct(d){ const a = actById(d.id); if(!a) return; if((a.id === 'recalls' || a.id === 'conversion') && API){ st.kindFilter = a.id === 'recalls' ? 'recall' : 'conversion'; st.screen = 'recalls'; render(); return; } startActivity(a, null); },
+  oneOffRecall(){ const a = actById(st.kindFilter === 'conversion' ? 'conversion' : 'recalls'); if(a) startActivity(a, null); },
+  openRecalls(){ st.kindFilter = null; st.screen = 'recalls'; render(); },
   openRoom(d){ st.rm = { listId:d.list, room:d.room, scanned:false, cur:null, bins:[], bin:'', qty:'', err:'', steps:[], startedAt:Date.now() }; st.screen = 'room'; render(); },
   rmBack(){ if(st.rm && st.rm.cur){ st.rm.cur = null; st.rm.bins = []; render(); return; } st.rm = null; st.screen = 'recalls'; render(); },
   rmScanRoom(){
@@ -442,7 +455,13 @@ const A = {
       onValue:v => { if(sameRoom(v, rm.room)){ rm.scanned = true; rm.err = ''; rm.startedAt = Date.now(); } else rm.err = 'That QR code says “' + v + '”. You need ' + rm.room + '.'; render(); },
       onCancel:() => render() });
   },
-  rmPick(d){ st.rm.cur = d.id; st.rm.bins = []; st.rm.bin = ''; st.rm.qty = ''; st.rm.err = ''; render(); },
+  rmPick(d){ st.rm.cur = d.id; st.rm.bins = []; st.rm.bin = ''; st.rm.qty = ''; st.rm.uom = ''; st.rm.err = ''; render(); },
+  async rmSaveConv(){
+    const rm = st.rm; if(st.busy) return; const qty = Number(rm.qty);
+    if(rm.qty === '' || !isFinite(qty) || qty <= 0){ rm.err = 'Enter how many you replaced.'; render(); return; }
+    if(!rm.uom){ rm.err = 'Choose the unit of measure.'; render(); return; }
+    const it = roomItems().find(i => i.id === rm.cur); if(it) await rmSaveResult(it, { status:'found', qty, uom:rm.uom });
+  },
   rmCancelItem(){ st.rm.cur = null; st.rm.bins = []; render(); },
   rmScanBin(){
     const rm = st.rm;
@@ -461,14 +480,14 @@ const A = {
     const rm = st.rm; if(st.busy) return;
     const it = roomItems().find(i => i.id === rm.cur); if(it) await rmSaveResult(it, { status:'not_found' });
   },
-  dlTemplate(){ downloadText('Recall list template.csv', workTemplateCsv()); },
+  dlTemplate(){ const c = st.up && st.up.kind === 'conversion'; downloadText(c ? 'Item conversion template.csv' : 'Recall list template.csv', c ? conversionTemplateCsv() : workTemplateCsv()); },
   async createList(){
     const up = st.up; if(!up || !up.items.length || st.busy) return;
     if(!up.title.trim()){ up.problems = ['Give the list a title first.']; render(); return; }
     st.busy = true; render();
     try{
       const id = newId('wl');
-      await apiCall({ op:'put', table:'worklists', id, data:{ title:up.title.trim(), reference:up.ref.trim(), createdBy:ME.id, items:up.items } });
+      await apiCall({ op:'put', table:'worklists', id, data:{ title:up.title.trim(), reference:up.ref.trim(), kind:up.kind, createdBy:ME.id, items:up.items } });
       applySnap(await fetchAll()); st.up = null; st.listId = id; st.openRoom = null;
       flash('List created with ' + up.items.length + ' lines. Now assign the rooms.');
     }catch(e){ up.problems = ['Could not create the list: ' + (e.message || e)]; }
@@ -527,6 +546,8 @@ rootEl.addEventListener('click', e => {
 rootEl.addEventListener('change', e => {
   const t = e.target;
   if(t.id === 'fl_photo') flowOnFile(st.run, t, flowCtx);
+  else if(t.id === 'rm_uom' && st.rm) st.rm.uom = t.value;
+  else if(t.id === 'up_kind'){ st.up = st.up || { title:'', ref:'', file:'', items:[], problems:[] }; st.up.kind = t.value; st.up.items = []; st.up.file = ''; st.up.problems = []; render(); }
   else if(t.id === 'up_file' && t.files && t.files[0]) readUpload(t.files[0]);
   else if(t.dataset && t.dataset.wl === 'room' && t.value !== '__mixed') listAssign(st.listId, [t.dataset.room], t.value);
   else if(t.dataset && t.dataset.wl === 'all') listAssign(st.listId, null, t.value);
@@ -536,6 +557,7 @@ rootEl.addEventListener('input', e => {
   if(id === 'loginName') st.loginName = e.target.value;
   else if(id === 'rm_bin' && st.rm) st.rm.bin = e.target.value;
   else if(id === 'rm_qty' && st.rm) st.rm.qty = e.target.value;
+  else if(id === 'up_kind' && st.up) st.up.kind = e.target.value;
   else if((id === 'up_title' || id === 'up_ref') && st.up) st[id === 'up_title' ? 'up' : 'up'][id === 'up_title' ? 'title' : 'ref'] = e.target.value;
 });
 rootEl.addEventListener('keydown', e => { if(e.key === 'Enter' && (e.target.id === 'loginPin' || e.target.id === 'loginName')) A.login(); });
