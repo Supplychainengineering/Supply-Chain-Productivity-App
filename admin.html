@@ -324,6 +324,7 @@ function qrLocations(){
   const set = [];
   getActivities().forEach(a => [a.from, a.to].forEach(x => { x = String(x || '').trim(); if(x && !set.includes(x)) set.push(x); }));
   (S.config.qrExtra || []).forEach(x => { if(x && !set.includes(x)) set.push(x); });
+  (S.workitems || []).forEach(i => { if(i.room && !set.includes(i.room)) set.push(i.room); });   // rooms from uploaded recall lists
   return set;
 }
 function qrSvg(text){

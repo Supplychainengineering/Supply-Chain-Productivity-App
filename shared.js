@@ -22,11 +22,11 @@ const el = id => document.getElementById(id);
 /* ---------- built-in activities and departments ---------- */
 const ACTIVITIES_BASE = [
   { id:'casecart', name:'Case Cart Up', icon:'🛒', color:'var(--casecart)', desc:'Storeroom → Core',
-    from:'Storeroom · B1', to:'Core · OR Hallway', verb:'Deliver case cart', checklist:['Cart matches case pick list','Cart sealed / wrapped'] },
+    from:'Storeroom · B1', to:'Core · OR Hallway', ticket:true, verb:'Deliver case cart', checklist:['Cart matches case pick list','Cart sealed / wrapped'] },
   { id:'instruments', name:'Instruments Up', icon:'🧰', color:'var(--instruments)', desc:'SPD → Core',
-    from:'SPD · Sterile Processing', to:'Core · OR Hallway', verb:'Deliver instrument sets', checklist:['Sets match case requirements','Sterility indicators verified'] },
+    from:'SPD · Sterile Processing', to:'Core · OR Hallway', ticket:true, verb:'Deliver instrument sets', checklist:['Sets match case requirements','Sterility indicators verified'] },
   { id:'calldown', name:'Call-Down Supplies', icon:'📋', color:'var(--calldown)', desc:'Core → Storeroom',
-    from:'Core · OR Hallway', to:'Storeroom · B1', verb:'Pick call-down items', checklist:['All requested items pulled','Quantities match request'] },
+    from:'Core · OR Hallway', to:'Storeroom · B1', ticket:true, verb:'Pick call-down items', checklist:['All requested items pulled','Quantities match request'] },
   { id:'expiry', name:'Expiry Check', icon:'⏳', color:'var(--expiry)', desc:'Bin inspection',
     from:'Core · Bin Row', to:'Core · Bin Row', verb:'Inspect bin expirations', checklist:['Checked all items in bin','Pulled expired / near-date items','Logged items for restock'] },
   { id:'replenish', name:'Replenishment', icon:'📦', color:'var(--replenish)', desc:'Storeroom → Bin',
@@ -77,7 +77,7 @@ const DEMO_ACCOUNTS = [
 ];
 
 /* ---------- shared data cache ---------- */
-const S = { users:[], logs:[], assignments:[], audit:[], shifts:[], hospitals:[], config:normalizeConfig(null) };
+const S = { users:[], logs:[], assignments:[], audit:[], shifts:[], worklists:[], workitems:[], hospitals:[], config:normalizeConfig(null) };
 const sync = { error:'' };
 let ME = null;      // signed-in user (set by each page)
 let FLASH = null;
@@ -192,11 +192,12 @@ function audit(action, detail){
 
 /* ---------- loading, seeding, polling ---------- */
 async function fetchAll(){
-  const [users, logs, assignments, auditL, cfg, shifts] = await Promise.all([dbLoad('users'), dbLoad('logs'), dbLoad('assignments'), dbLoad('audit'), dbLoadConfig(), API ? dbLoad('shifts') : []]);
-  return { users, logs, assignments, audit:auditL, shifts, fresh:!cfg, config:normalizeConfig(cfg) };
+  const [users, logs, assignments, auditL, cfg, shifts, worklists, workitems] = await Promise.all([dbLoad('users'), dbLoad('logs'), dbLoad('assignments'), dbLoad('audit'), dbLoadConfig(), API ? dbLoad('shifts') : [],
+    API ? dbLoad('worklists').catch(() => []) : [], API ? dbLoad('workitems').catch(() => []) : []]);
+  return { users, logs, assignments, audit:auditL, shifts, worklists, workitems, fresh:!cfg, config:normalizeConfig(cfg) };
 }
 function applySnap(s){
-  S.users = s.users; S.shifts = s.shifts || [];
+  S.users = s.users; S.shifts = s.shifts || []; S.worklists = s.worklists || []; S.workitems = s.workitems || [];
   S.logs = s.logs.slice().sort((a,b) => b.completedAt - a.completedAt);
   S.assignments = s.assignments.slice().sort((a,b) => b.createdAt - a.createdAt);
   S.audit = s.audit.slice().sort((a,b) => b.at - a.at);
@@ -310,10 +311,11 @@ const STEP_TYPES = {
     defaults:{ label:'Confirm the work is done', hint:'', btn:'Done' },
     fields:[ ['label','What the worker sees','text'], ['hint','Extra help (optional)','textarea'], ['btn','Button text','text'] ] },
   scan: { icon:'▦', name:'Scan QR / barcode', desc:'Worker scans a location QR code or an item or PO barcode.',
-    defaults:{ label:'Scan the code', hint:'', kind:'qr', loc:'', saveAs:'' },
+    defaults:{ label:'Scan the code', hint:'', kind:'qr', loc:'', rule:'', saveAs:'' },
     fields:[ ['label','What the worker sees','text'], ['hint','Extra help (optional)','textarea'],
       ['kind','Type of code','select',[['qr','Location QR code'],['barcode','Item or PO barcode']]],
       ['loc','Location this scan marks (for a location QR code, e.g. Linen Room · B1)','text'],
+      ['rule','Which place must be scanned (location QR codes)','select',[['','Any location'],['named','The place named above'],['differ','A different place than the first location scan'],['same','The same place as the first location scan']]],
       ['saveAs','Save the scanned value as (optional, e.g. PO number)','text'] ] },
   text: { icon:'⌨️', name:'Type text', desc:'Worker types a short note, name, lot number or comment.',
     defaults:{ label:'Enter the details', hint:'', placeholder:'', long:false, required:true },
@@ -337,7 +339,7 @@ function newStep(type){ return Object.assign({ id:newId('s'), type }, JSON.parse
 function fieldKind(type, k){ const f = STEP_TYPES[type].fields.find(x => x[0] === k); return f ? f[2] : 'text'; }
 function stepSummary(s){
   const bits = [];
-  if(s.type === 'scan'){ bits.push(s.kind === 'barcode' ? 'barcode' : (s.loc ? 'QR · ' + s.loc : 'location QR')); if(s.saveAs) bits.push('saved as ' + s.saveAs); }
+  if(s.type === 'scan'){ bits.push(s.kind === 'barcode' ? 'barcode' : (s.loc ? 'QR · ' + s.loc : 'location QR')); if(s.kind !== 'barcode' && s.rule) bits.push({ named:'must match the named place', differ:'must differ from the start', same:'must match the start' }[s.rule]); if(s.saveAs) bits.push('saved as ' + s.saveAs); }
   if(s.type === 'checklist') bits.push((s.items || []).filter(x => String(x).trim()).length + ' items');
   if(s.type === 'choice') bits.push((s.options || []).filter(x => String(x).trim()).length + ' options');
   if(s.type === 'number' && s.unit) bits.push(s.unit);
@@ -346,7 +348,16 @@ function stepSummary(s){
 }
 
 /* The standard flow every activity starts with: scan start, do the work, scan drop-off. */
+function isTicketStep(s){ return !!s && s.type === 'scan' && s.kind === 'barcode' && /ticket|servicenow|service now|ritm|incident/i.test((s.saveAs || '') + ' ' + (s.label || '')); }
 function defaultFlow(a){
+  if(a.ticket){       // work that starts from a ServiceNow ticket: ticket, start, delivery, then back to the start
+    return [
+      { type:'scan', label:'Scan the ServiceNow ticket', hint:'Scan the barcode on the ticket you are working.', kind:'barcode', saveAs:'Ticket number' },
+      { type:'scan', label:a.from ? '{from}' : 'Scan the start location', hint:'Scan the location QR code where you pick up, to begin the timer.', kind:'qr', loc:a.from || '', rule:a.from ? 'named' : '', saveAs:'' },
+      { type:'scan', label:'Scan the delivery location', hint:'Scan the QR code at the room or core where you are delivering.', kind:'qr', loc:'', rule:'differ', saveAs:'' },
+      { type:'scan', label:'Scan the start location again', hint:'Scan the same QR code where you started to close out this run.', kind:'qr', loc:'', rule:'same', saveAs:'' },
+    ].map((s, i) => Object.assign({ id:(a.id || 'x') + '_s' + (i + 1) }, s));
+  }
   const po = !!a.poItems;
   let start;
   if(po) start = { type:'scan', label:'Scan PO Barcode', hint:'Scan the barcode on the purchase order to pull up its item list.', kind:'barcode', saveAs:'PO number' };
@@ -408,13 +419,14 @@ function flowAdvance(run, ctx, entry){
   if(run.cancelled || run.done) return;
   const s = run.flow[run.i], now = Date.now();
   const key = s.type === 'scan' ? (s.saveAs || '') : (s.type === 'button' || s.type === 'checklist') ? '' : flowText(run, s.label);
-  run.vals.push(Object.assign({ id:s.id, type:s.type, label:flowText(run, s.label), key, at:now, secs:Math.round((now - run.stepStart) / 1000) }, entry));
+  run.vals.push(Object.assign({ id:s.id, type:s.type, kind:s.kind || '', label:flowText(run, s.label), key, ticket:isTicketStep(s), at:now, secs:Math.round((now - run.stepStart) / 1000) }, entry));
   run.tmp = {}; run.err = ''; run.stepStart = now; run.i++;
   if(run.i >= run.flow.length){ run.done = true; ctx.complete(run); }
   ctx.render();
 }
 function simScan(run, s){
   const n = Math.floor(10000 + Math.random() * 89999);
+  if(s.kind !== 'barcode' && s.rule === 'same'){ const f0 = run.vals.find(x => x.type === 'scan' && x.kind === 'qr' && !x.skipped); if(f0) return f0.value; }
   if(s.kind === 'barcode') return (/po/i.test((s.saveAs || '') + ' ' + s.label) ? 'PO-' : 'BC-') + n;
   if(s.loc) return s.loc;
   if(/\{from\}/i.test(s.label)) return run.act.from;
@@ -497,6 +509,26 @@ function openScanner(o){
   })();
 }
 
+/* Checks a scan against the step's rule. Returns a message to show the worker, or '' when the scan is fine. */
+function scanCheck(run, s, v){
+  const norm = x => String(x == null ? '' : x).trim().toLowerCase();
+  if(run.act.id === 'preview') return '';
+  if(s.kind !== 'barcode' && s.rule){
+    const first = run.vals.find(x => x.type === 'scan' && x.kind === 'qr' && !x.skipped);
+    if(s.rule === 'named' && s.loc && norm(v) !== norm(s.loc)) return 'That is not ' + s.loc + '. Scan the QR code for ' + s.loc + '.';
+    if(s.rule === 'differ' && first && norm(first.value) === norm(v)) return 'That is the place you started from. Scan the delivery location instead.';
+    if(s.rule === 'same' && first && norm(first.value) !== norm(v)) return 'Scan the same place you started from: ' + first.value + '.';
+  }
+  if(isTicketStep(s)){      // warn once if this ticket was already completed; scanning it again accepts it
+    const prev = S.logs.find(l => l.ticket && norm(l.ticket) === norm(v));
+    if(prev && run.dupOk !== norm(v)){
+      run.dupOk = norm(v);
+      return 'Ticket ' + v + ' was already completed by ' + prev.employee + ' on ' + new Date(prev.completedAt).toLocaleString([], { month:'short', day:'numeric', hour:'numeric', minute:'2-digit' }) + '. Scan it again only if this is a new trip.';
+    }
+  }
+  return '';
+}
+
 const FlowActions = {
   flScan(run, d, ctx){
     if(run.scanning) return;
@@ -508,7 +540,7 @@ const FlowActions = {
     }
     run.scanning = true; ctx.render();
     openScanner({ kind:s.kind, title:flowText(run, s.label), test:() => simScan(run, s),
-      onValue:v => { run.scanning = false; flowAdvance(run, ctx, { value:v }); },
+      onValue:v => { run.scanning = false; const bad = scanCheck(run, s, v); if(bad){ run.err = bad; ctx.render(); return; } flowAdvance(run, ctx, { value:v }); },
       onCancel:() => { run.scanning = false; ctx.render(); } });
   },
   flPress(run, d, ctx){ flowAdvance(run, ctx, { value:'' }); },
@@ -617,6 +649,64 @@ function fmtDateTime(ts){ const d = new Date(ts); return d.toLocaleDateString([]
 function toLocalInput(ts){ const d = new Date(ts - new Date().getTimezoneOffset()*60000); return d.toISOString().slice(0,16); }
 function todayCount(list){ const t = new Date().toDateString(); return list.filter(l => new Date(l.completedAt).toDateString() === t).length; }
 function avgDuration(list){ if(!list.length) return '—'; return fmtDuration(list.reduce((a,l) => a + l.durationMs, 0) / list.length); }
+/* ---------- work lists (recalls): spreadsheet reading and result export ---------- */
+function csvParse(text){
+  const rows = []; let row = [], cur = '', q = false; text = String(text || '').replace(/^﻿/, '');
+  for(let i = 0; i < text.length; i++){
+    const c = text[i];
+    if(q){ if(c === '"'){ if(text[i + 1] === '"'){ cur += '"'; i++; } else q = false; } else cur += c; }
+    else if(c === '"') q = true;
+    else if(c === ',' || c === ';' || c === '\t'){ row.push(cur); cur = ''; }
+    else if(c === '\n' || c === '\r'){ if(c === '\r' && text[i + 1] === '\n') i++; row.push(cur); rows.push(row); row = []; cur = ''; }
+    else cur += c;
+  }
+  if(cur !== '' || row.length){ row.push(cur); rows.push(row); }
+  return rows.filter(r => r.some(x => String(x).trim() !== ''));
+}
+function csvCell(v){ v = v == null ? '' : String(v); return /[",\n\r]/.test(v) ? '"' + v.replace(/"/g, '""') + '"' : v; }
+function csvText(rows){ return rows.map(r => r.map(csvCell).join(',')).join('\r\n') + '\r\n'; }
+function downloadText(name, text){
+  const a = document.createElement('a'); a.href = URL.createObjectURL(new Blob([text], { type:'text/csv;charset=utf-8' }));
+  a.download = name; document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 500);
+}
+/* rows → [{itemNumber, description, manufacturer, room}] plus problems. Columns are found by their names: Item #, Description, Manufacturer, Room Name. */
+function readWorkRows(grid){
+  const out = { items:[], problems:[] };
+  if(!grid.length){ out.problems.push('The file is empty.'); return out; }
+  const norm = s => String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]/g, '');
+  const head = grid[0].map(norm), find = (...names) => head.findIndex(h => names.some(n => h === n || h.startsWith(n)));
+  const ci = { item:find('item', 'itemnumber', 'itemno', 'sku'), desc:find('description', 'desc'), mfr:find('manufacturer', 'mfr', 'vendor'), room:find('roomname', 'room', 'location') };
+  if(ci.item < 0) out.problems.push('No “Item #” column found in the first row.');
+  if(ci.room < 0) out.problems.push('No “Room Name” column found in the first row.');
+  if(out.problems.length) return out;
+  const seen = new Set();
+  grid.slice(1).forEach((r, i) => {
+    const g = k => ci[k] >= 0 ? String(r[ci[k]] == null ? '' : r[ci[k]]).trim() : '';
+    const x = { itemNumber:g('item'), description:g('desc'), manufacturer:g('mfr'), room:g('room') };
+    if(!x.itemNumber && !x.room && !x.description) return;
+    if(!x.itemNumber || !x.room){ out.problems.push('Row ' + (i + 2) + ' is missing the ' + (!x.itemNumber ? 'Item #' : 'Room Name') + '.'); return; }
+    const key = x.itemNumber + '|' + x.room.toLowerCase();
+    if(seen.has(key)){ out.problems.push('Row ' + (i + 2) + ': ' + x.itemNumber + ' is listed twice for ' + x.room + ' (kept once).'); return; }
+    seen.add(key); out.items.push(x);
+  });
+  if(!out.items.length) out.problems.push('No usable rows were found.');
+  if(out.items.length > 5000) out.problems.push('A list can hold up to 5,000 rows. This one has ' + out.items.length + '.');
+  return out;
+}
+function workTemplateCsv(){ return csvText([['Item #', 'Description', 'Manufacturer Name', 'Room Name'], ['100234', 'Bone screw 3.5mm', 'Acme Ortho', 'OR 1'], ['100234', 'Bone screw 3.5mm', 'Acme Ortho', 'OR 2'], ['100877', 'Suture 2-0', 'Medline', 'Core · OR Hallway']]); }
+/* One line per bin (or one line for an item with no bin), with who did it and when. */
+function workResultsCsv(list){
+  const rows = [['Recall', 'Reference', 'Item #', 'Description', 'Manufacturer', 'Room', 'Status', 'Bin #', 'Quantity', 'Completed by', 'Date', 'Time', 'Note']];
+  S.workitems.filter(i => i.listId === list.id).forEach(i => {
+    const d = i.doneAt ? new Date(i.doneAt) : null, date = d ? d.toLocaleDateString() : '', time = d ? d.toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) : '';
+    const st = i.status === 'found' ? 'Found' : i.status === 'not_found' ? 'Not found' : 'Open';
+    const base = [list.title, list.reference, i.itemNumber, i.description, i.manufacturer, i.room, st];
+    if(i.bins.length) i.bins.forEach(b => rows.push(base.concat([b.bin, b.qty, i.doneBy, date, time, i.note])));
+    else rows.push(base.concat(['', i.status === 'not_found' ? 0 : '', i.doneBy, date, time, i.note]));
+  });
+  return csvText(rows);
+}
+function sameRoom(a, b){ return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase(); }
 function flash(msg, err){ FLASH = { msg, err:!!err }; }
 function flashHtml(){ const f = FLASH; FLASH = null; return f ? `<div class="flash ${f.err ? 'err' : ''}">${esc(f.msg)}</div>` : ''; }
 function roleTag(u){ return `<span class="role-tag role-${u.role}">${ROLE_LABEL[u.role]}</span>`; }
