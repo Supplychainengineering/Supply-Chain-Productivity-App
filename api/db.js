@@ -13,7 +13,7 @@
    the hospital and permissions from the signed-in user instead of the request. */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const TABLES = ['users', 'logs', 'assignments', 'audit', 'settings', 'photos', 'shifts'];
+const TABLES = ['users', 'logs', 'assignments', 'audit', 'settings', 'photos', 'shifts', 'worklists', 'workitems'];
 const CLEARABLE = ['logs', 'photos'];            // the audit log can never be cleared
 const MAX_ROWS = 2000;
 const UDF = Array.from({ length: 20 }, (_, i) => 'udf' + (i + 1));
@@ -55,7 +55,7 @@ function stable(v){
 function capturesAs(s){
   const name = ((s.saveAs || '') + ' ' + (s.label || '')).toLowerCase();
   if(s.type === 'scan'){
-    if(s.kind === 'barcode') return /\bpo\b|purchase|order/.test(name) ? 'po_number' : 'item_number';
+    if(s.kind === 'barcode'){ if(/ticket|servicenow|service now|ritm|incident/.test(name)) return null; return /\bpo\b|purchase|order/.test(name) ? 'po_number' : 'item_number'; }
     return 'location';
   }
   if(s.type === 'number') return /expir/.test(name) ? null : 'quantity';
@@ -77,7 +77,7 @@ function createHandler(query){
   function ensure(){
     if(!ready) ready = (async () => {
       let r;
-      try{ r = await query('select count(*)::int as n from scp.facilities'); await query('select 1 from scp.user_access limit 1'); }
+      try{ r = await query('select count(*)::int as n from scp.facilities'); await query('select 1 from scp.user_access limit 1'); await query('select 1 from scp.work_lists limit 1'); }
       catch(e){
         if(e && e.code === '42P01') throw new HttpError(500, 'The database tables are not set up yet. In Neon, open the SQL Editor and run the file schema_core.sql once, then reload.');
         throw e;
@@ -373,10 +373,105 @@ function createHandler(query){
   }
 
   /* ================= runs (the app calls them "logs") ================= */
+  /* ----- work lists (recalls) ----- */
+  const SUPERVISOR_ONLY = 'Only a supervisor or administrator can do that.';
+  async function supervisorId(f, uid){
+    const r = await query(`select u.user_id from scp.users u join scp.roles r on r.role_id = u.role_id
+      where u.user_id = $2 and r.code in ('supervisor','administrator') and u.status = 'active' and ` + MEMBER('u'), [f.facility_id, String(uid || '')]);
+    if(!isUuid(uid) || !r.rows[0]) throw new HttpError(403, SUPERVISOR_ONLY);
+    return r.rows[0].user_id;
+  }
+  async function workListsList(f){
+    const r = await query(`select l.list_id, l.title, l.reference, l.status, (extract(epoch from l.created_at) * 1000) as created_ms, u.username as created_by,
+        count(i.item_id)::int as total, (count(i.item_id) filter (where i.status <> 'open'))::int as done
+      from scp.work_lists l left join scp.work_items i on i.list_id = l.list_id left join scp.users u on u.user_id = l.created_by
+      where l.facility_id = $1 group by l.list_id, u.username order by l.created_at desc limit 200`, [f.facility_id]);
+    return r.rows.map(x => ({ id:x.list_id, title:x.title, reference:x.reference || '', status:x.status, createdAt:Math.round(Number(x.created_ms)), createdBy:x.created_by || '', total:x.total, done:x.done }));
+  }
+  async function workItemsList(f, forUser){
+    const mine = isUuid(forUser);
+    const base = `from scp.work_items i join scp.work_lists l on l.list_id = i.list_id
+      where l.facility_id = $1 and (l.status = 'open' or l.created_at > now() - interval '90 days')` + (mine ? ' and i.assigned_to = $2' : '');
+    const args = mine ? [f.facility_id, forUser] : [f.facility_id];
+    const r = await query(`select i.item_id, i.list_id, i.line_no, i.item_number, i.description, i.manufacturer, i.room, i.assigned_to, i.status, i.note,
+        (select username from scp.users where user_id = i.completed_by) as done_by, (extract(epoch from i.completed_at) * 1000) as done_ms
+      ${base} order by l.created_at desc, i.line_no limit 8000`, args);
+    const bins = r.rows.length ? (await query(`select b.item_id, b.bin_code, b.quantity::float8 as qty from scp.work_item_bins b
+      where b.item_id in (select i.item_id ${base}) order by b.bin_id`, args)).rows : [];
+    return r.rows.map(x => ({ id:x.item_id, listId:x.list_id, no:x.line_no, itemNumber:x.item_number, description:x.description || '', manufacturer:x.manufacturer || '', room:x.room,
+      assignedTo:x.assigned_to || '', status:x.status, note:x.note || '', doneBy:x.done_by || '', doneAt:x.done_ms ? Math.round(Number(x.done_ms)) : 0,
+      bins:bins.filter(b => b.item_id === x.item_id).map(b => ({ bin:b.bin_code, qty:b.qty })) }));
+  }
+  async function workListsPut(f, id, d){
+    if(!isUuid(id)) throw bad('Bad list id.');
+    const by = await supervisorId(f, d.createdBy);
+    const have = await query('select list_id from scp.work_lists where list_id = $1 and facility_id = $2', [id, f.facility_id]);
+    if(have.rows[0]){
+      if(clean(d.title)) await query('update scp.work_lists set title = $2 where list_id = $1', [id, String(d.title).trim().slice(0, 120)]);
+      if(d.status === 'closed') await query("update scp.work_lists set status = 'closed', closed_at = now() where list_id = $1", [id]);
+      if(d.status === 'open') await query("update scp.work_lists set status = 'open', closed_at = null where list_id = $1", [id]);
+      return;
+    }
+    const title = clean(d.title); if(!title) throw bad('Give the work list a title.');
+    const items = Array.isArray(d.items) ? d.items : [];
+    if(!items.length) throw bad('The work list has no rows.');
+    if(items.length > 5000) throw bad('A work list can hold up to 5,000 rows.');
+    const rows = items.map((x, i) => ({ no:i + 1, item:clean(x.itemNumber), desc:clean(x.description), mfr:clean(x.manufacturer), room:clean(x.room) }));
+    const badRow = rows.findIndex(x => !x.item || !x.room);
+    if(badRow >= 0) throw bad('Row ' + (badRow + 1) + ' needs an item number and a room.');
+    await query('insert into scp.work_lists (list_id, facility_id, title, reference, created_by) values ($1,$2,$3,$4,$5)', [id, f.facility_id, title.slice(0, 120), clean(d.reference) ? String(d.reference).trim().slice(0, 60) : null, by]);
+    try{
+      for(let i = 0; i < rows.length; i += 250){
+        const part = rows.slice(i, i + 250), params = [id], vals = [];
+        part.forEach(x => { const b = params.length; params.push(x.no, x.item.slice(0, 60), x.desc ? x.desc.slice(0, 300) : null, x.mfr ? x.mfr.slice(0, 120) : null, x.room.slice(0, 120));
+          vals.push(`($1::uuid,$${b+1},$${b+2},$${b+3},$${b+4},$${b+5})`); });
+        await query(`insert into scp.work_items (list_id, line_no, item_number, description, manufacturer, room) values ${vals.join(',')}`, params);
+      }
+    }catch(e){ await query('delete from scp.work_lists where list_id = $1', [id]); throw e; }
+  }
+  async function workItemsPut(f, id, d){
+    if(!isUuid(id)) throw bad('Bad item id.');
+    const it = await query(`select i.item_id from scp.work_items i join scp.work_lists l on l.list_id = i.list_id where i.item_id = $1 and l.facility_id = $2`, [id, f.facility_id]);
+    if(!it.rows[0]) throw new HttpError(404, 'That work item was not found.');
+    if(d.reopen){ await supervisorId(f, d.userId); await query('delete from scp.work_item_bins where item_id = $1', [id]);
+      await query("update scp.work_items set status = 'open', note = null, completed_by = null, completed_at = null where item_id = $1", [id]); return; }
+    const r = d.result || {};
+    const u = await query('select u.user_id from scp.users u where u.user_id = $2 and ' + MEMBER('u'), [f.facility_id, String(r.userId || '')]);
+    if(!isUuid(r.userId) || !u.rows[0]) throw new HttpError(403, 'That user belongs to another hospital.');
+    const status = r.status === 'not_found' ? 'not_found' : 'found';
+    const bins = status === 'found' ? (Array.isArray(r.bins) ? r.bins : []).map(b => ({ bin:clean(b.bin), qty:Number(b.qty) })) : [];
+    if(status === 'found' && !bins.length) throw bad('Scan at least one bin and enter the quantity, or mark the item not found.');
+    if(bins.some(b => !b.bin || !isFinite(b.qty) || b.qty < 0)) throw bad('Each bin needs a bin number and a quantity of 0 or more.');
+    await query('delete from scp.work_item_bins where item_id = $1', [id]);
+    for(const b of bins) await query('insert into scp.work_item_bins (item_id, bin_code, quantity) values ($1,$2,$3)', [id, b.bin.slice(0, 60), b.qty]);
+    await query('update scp.work_items set status = $2, note = $3, completed_by = $4, completed_at = now() where item_id = $1', [id, status, clean(r.note) ? String(r.note).trim().slice(0, 300) : null, u.rows[0].user_id]);
+  }
+  async function assignWork(f, d){
+    await supervisorId(f, d.by);
+    if(!isUuid(d.listId)) throw bad('Bad list id.');
+    const l = await query('select 1 from scp.work_lists where list_id = $1 and facility_id = $2', [d.listId, f.facility_id]);
+    if(!l.rows[0]) throw new HttpError(404, 'That work list was not found.');
+    let to = null;
+    if(d.userId){
+      const u = await query(`select u.user_id from scp.users u join scp.roles r on r.role_id = u.role_id where u.user_id = $2 and r.code = 'operator' and u.status = 'active' and ` + MEMBER('u'), [f.facility_id, String(d.userId)]);
+      if(!isUuid(d.userId) || !u.rows[0]) throw bad('Pick an active operator.');
+      to = u.rows[0].user_id;
+    }
+    const rooms = Array.isArray(d.rooms) ? d.rooms.map(String) : null;
+    const r = await query(`update scp.work_items set assigned_to = $2 where list_id = $1 and status = 'open' ${rooms ? 'and room = any($3::text[])' : ''} returning item_id`,
+      rooms ? [d.listId, to, '{' + rooms.map(x => '"' + x.replace(/(["\\])/g, '\\$1') + '"').join(',') + '}'] : [d.listId, to]);
+    return r.rows.length;
+  }
+  async function workListsDel(f, id){
+    if(!isUuid(id)) throw bad('Bad list id.');
+    const r = await query(`select count(*) filter (where i.status <> 'open')::int as done from scp.work_items i join scp.work_lists l on l.list_id = i.list_id where l.list_id = $1 and l.facility_id = $2`, [id, f.facility_id]);
+    if(r.rows[0] && r.rows[0].done > 0) throw new HttpError(409, 'This list already has results. Close it instead of deleting it.');
+    await query('delete from scp.work_lists where list_id = $1 and facility_id = $2', [id, f.facility_id]);
+  }
   async function logsList(f){
     const r = await query(`select r.run_id, r.user_id, u.username, r.assignment_id, r.source,
         (extract(epoch from r.started_at) * 1000) as started_ms, (extract(epoch from r.completed_at) * 1000) as completed_ms,
-        d.name as dept_name, a.code as act_code, a.name as act_name, a.color, fl.name as from_name, tl.name as to_name,
+        d.name as dept_name, a.code as act_code, a.name as act_name, a.color, r.reference_no, fl.name as from_name, tl.name as to_name,
         exists (select 1 from scp.run_adjustments j where j.run_id = r.run_id) as edited
       from scp.runs r
       join scp.users u on u.user_id = r.user_id
@@ -405,6 +500,7 @@ function createHandler(query){
       const o = { id:x.run_id, employee:x.username, userId:x.user_id, department:x.dept_name, activity:x.act_name, activityId:x.act_code, color:x.color || '',
                   from:x.from_name || '', to:x.to_name || '', startedAt:started, completedAt:done, durationMs:done - started, assignmentId:x.assignment_id || null };
       if(x.source === 'manual') o.manual = true;
+      if(x.reference_no) o.ticket = x.reference_no;
       if(x.edited) o.edited = true;
       if(byRun[x.run_id]) o.steps = byRun[x.run_id];
       return o;
@@ -442,10 +538,10 @@ function createHandler(query){
     const manual = !!d.manual;
     const assign = isUuid(d.assignmentId) ? (await query('select 1 from scp.assignments where assignment_id = $1', [d.assignmentId])).rows[0] : null;
     await query(`insert into scp.runs (run_id, user_id, activity_id, activity_version_id, assignment_id, facility_id, department_id, shift_id,
-        from_location_id, to_location_id, status, source, started_at, completed_at)
-      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'completed',$11,$12::timestamptz,$13::timestamptz)`,
+        from_location_id, to_location_id, status, source, started_at, completed_at, reference_no)
+      values ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,'completed',$11,$12::timestamptz,$13::timestamptz,$14)`,
       [id, user.user_id, act.activity_id, act.current_version_id, assign ? d.assignmentId : null, f.facility_id, deptId, user.shift_id,
-       fromId, toId, manual ? 'manual' : 'app', iso(started), iso(done)]);
+       fromId, toId, manual ? 'manual' : 'app', iso(started), iso(done), clean(d.ticket)]);
 
     const steps = Array.isArray(d.steps) ? d.steps : [];
     if(!steps.length) return;
@@ -537,6 +633,7 @@ function createHandler(query){
         await query('insert into scp.user_facilities (user_id, facility_id) values ($1,$2) on conflict do nothing', [who.rows[0].user_id, ins.rows[0].facility_id]);
         return send(200, { ok:true, row:{ code, name } });
       }
+      if(op === 'assignWork'){ const f1 = await facility(hospital); const n = await assignWork(f1, data || {}); return send(200, { ok:true, n }); }
       if(!TABLES.includes(table)) return send(400, { error:'Unknown table.' });
       const f = await facility(hospital);
 
@@ -546,6 +643,8 @@ function createHandler(query){
         else if(table === 'logs') rows = await logsList(f);
         else if(table === 'assignments') rows = await assignmentsList(f);
         else if(table === 'audit') rows = await auditList(f);
+        else if(table === 'worklists') rows = await workListsList(f);
+        else if(table === 'workitems') rows = await workItemsList(f, b.userId);
         else if(table === 'shifts'){
           const r = await query("select shift_id, code, name, to_char(start_time, 'HH24:MI') as s, to_char(end_time, 'HH24:MI') as e from scp.shift_definitions where active order by start_time");
           rows = r.rows.map(x => ({ id:x.shift_id, code:x.code, name:x.name, start:x.s, end:x.e }));
@@ -567,6 +666,8 @@ function createHandler(query){
         else if(table === 'logs') await logsPut(f, id, data);
         else if(table === 'assignments') await assignmentsPut(f, id, data);
         else if(table === 'audit') await auditPut(f, data);
+        else if(table === 'worklists') await workListsPut(f, id, data);
+        else if(table === 'workitems') await workItemsPut(f, id, data);
         else if(table === 'settings'){ if(id !== 'config') return send(400, { error:'Unknown setting.' }); await settingsPut(f, data, profile); }
         else if(table === 'photos') await photoPut(f, id, data);
         else return send(403, { error:'That table is read-only.' });
@@ -577,6 +678,7 @@ function createHandler(query){
         if(table === 'users') await usersDel(f, id);
         else if(table === 'logs'){ if(!isUuid(id)) return send(400, { error:'Bad run id.' }); await deleteRuns(f, id); }
         else if(table === 'assignments') await assignmentsDel(f, id);
+        else if(table === 'worklists') await workListsDel(f, id);
         else if(table === 'photos'){ if(!isUuid(id)) return send(400, { error:'Bad photo id.' }); await query('delete from scp.attachments where attachment_id = $1 and facility_id = $2', [id, f.facility_id]); }
         else return send(403, { error:'That record cannot be deleted.' });
         return send(200, { ok:true });
