@@ -15,8 +15,9 @@
 <script src="config.js"></script>
 <script src="shared.js"></script>
 <script>
-/* admin.html — Administrators only */
-function sessionRoleOk(u){ return u.role === 'admin'; }
+/* admin.html — Administrators see Overview and Configuration; supervisors see the Overview only */
+function sessionRoleOk(u){ return u.role === 'admin' || u.role === 'supervisor'; }
+function isAdminUser(){ return !!ME && ME.role === 'admin'; }
 function forceSignOut(){ ME = null; sessionSet('admin-user', null); clearEditing(); st.loginError = 'Your account was changed. Please sign in again.'; render(); }
 const st = {
   screen:'login', section:null, loginName:'', loginError:'', busy:false,
@@ -51,7 +52,7 @@ function topbar(){
   </div>`;
 }
 function bottomNav(){
-  const items = [['overview','📊','Overview'], ['config','⚙️','Configuration']];
+  const items = isAdminUser() ? [['overview','📊','Overview'], ['config','⚙️','Configuration']] : [['overview','📊','Overview']];
   return `<div class="bottom-nav">${items.map(([s,ic,label]) =>
     `<div class="nav-btn ${st.screen === s ? 'active' : ''}" data-do="nav" data-id="${s}"><span class="ic">${ic}</span>${label}</div>`).join('')}</div>`;
 }
@@ -78,6 +79,7 @@ function configHub(){
       ${tile('departments', '🏢', 'Departments', `${deps.filter(d => d.enabled).length} active of ${deps.length}`, 'var(--instruments)')}
       ${tile('settings', '⚙️', 'App settings', 'Name, work rules, PINs', 'var(--replenish)')}
       ${API ? tile('hospitals', '🏥', 'Hospitals', pl(S.hospitals.length, 'hospital') + ' · tap to add one', 'var(--returns, var(--calldown))') : ''}
+      ${API ? tile('supply', '📦', 'Unloading points', pl(S.supplyrooms.length, 'supply room') + ' · tap to add one', 'var(--receiving, var(--putaway))') : ''}
       ${tile('qr', '🔳', 'QR codes', `${qrLocations().length} locations to print`, 'var(--putaway)')}
       ${tile('data', '🗂', 'Run data & audit', `${S.logs.length} records · ${S.audit.length} changes logged`, 'var(--expiry)')}
     </div>
@@ -99,6 +101,31 @@ function hospitalsSection(){
       <label class="f">Time zone</label><select id="h_tz">${['America/New_York','America/Chicago','America/Denver','America/Los_Angeles','America/Phoenix','America/Anchorage','Pacific/Honolulu'].map(z => `<option value="${z}">${z.replace('America/','').replace('Pacific/','').replace('_',' ')}</option>`).join('')}</select>
       ${st.formErr ? `<div class="err" style="margin-top:12px;">${esc(st.formErr)}</div>` : ''}
       <div class="btn-row"><button class="btn primary" data-do="addHospital">Add hospital</button></div>
+    </div>
+  </div>`;
+}
+
+/* ----- unloading points (clean supply rooms) ----- */
+async function loadSupplyDepts(code){
+  try{ st.sDepts = (await apiCall({ op:'hospitalDepartments', data:{ hospital:code } })).rows; }catch(e){ st.sDepts = []; }
+  render();
+}
+function supplySection(){
+  const acc = userAccess(ME).hospitals, hosp = S.hospitals.filter(h => !acc.length || acc.includes(h.code) || h.code === HOSP);
+  const sh = st.sHosp || HOSP, depts = st.sDepts || [];
+  return `<div class="screen">${cfgHeader('Unloading points')}
+    <div class="mini" style="margin-bottom:10px;">Unloading points are the clean supply rooms. Add each one here with the department it belongs to. A supervisor then uploads who covers each room (Dashboard tab). Showing the rooms at <b>${esc((S.hospitals.find(h => h.code === HOSP) || {}).name || HOSP)}</b>; sign in to another hospital to see its rooms.</div>
+    ${flashHtml()}
+    ${S.supplyrooms.length ? S.supplyrooms.map(r => `<div class="panel" style="padding:11px 14px;"><div class="row"><span style="font-size:20px;">📦</span><div class="grow"><div style="font-weight:600; font-size:13.5px;">${esc(r.name)}</div>
+      <div class="mini">${esc(r.departmentName || 'No department')} · ${esc(r.hospitalName)}<br>${r.users.length ? 'Assigned: ' + r.users.map(u => esc(u.name)).join(', ') : 'No user assigned yet'}</div></div>
+      <button class="btn sm danger" data-do="delSupply" data-id="${r.id}">Remove</button></div></div>`).join('') : '<div class="mini" style="padding:8px 2px;">No unloading points yet. Add the first one below.</div>'}
+    <div class="sec-title">Add an unloading point</div>
+    <div class="panel" style="border-color:var(--instruments);">
+      <label class="f" style="margin-top:0;">Unit name</label><input type="text" id="s_name" value="${esc(st.sName || '')}" placeholder="e.g. 4 West Clean Supply" maxlength="120">
+      <label class="f">Hospital</label><select id="s_hosp">${hosp.map(h => `<option value="${esc(h.code)}" ${h.code === sh ? 'selected' : ''}>${esc(h.name)}</option>`).join('')}</select>
+      <label class="f">Department it belongs to</label><select id="s_dept"><option value="">${depts.length ? 'Choose…' : 'Loading…'}</option>${depts.map(d => `<option value="${esc(d.code)}" ${d.code === st.sDept ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select>
+      ${st.formErr ? `<div class="err" style="margin-top:12px;">${esc(st.formErr)}</div>` : ''}
+      <div class="btn-row"><button class="btn primary" data-do="addSupply">Add unloading point</button></div>
     </div>
   </div>`;
 }
@@ -418,6 +445,7 @@ function configView(){
   switch(st.section){
     case 'users': return usersSection();
     case 'hospitals': return hospitalsSection();
+    case 'supply': return supplySection();
     case 'activities': return activitiesSection();
     case 'departments': return departmentsSection();
     case 'settings': return settingsSection();
@@ -437,7 +465,7 @@ function render(){
   let html;
   if(!ME){ html = loginView(); }
   else {
-    html = topbar() + (st.screen === 'overview' ? (WL.listId && listById(WL.listId) ? listsView() : dashboardView(false) + listsView()) : configView()) + bottomNav() + actModal() + userModal();
+    html = topbar() + (st.screen === 'overview' || !isAdminUser() ? (WL.listId && listById(WL.listId) ? listsView() : dashboardView(false) + listsView()) : configView()) + bottomNav() + actModal() + userModal();
   }
   const sy = [...root.querySelectorAll('.modal-sheet')].map(x => x.scrollTop);
   root.innerHTML = syncBanner() + html;
@@ -452,14 +480,33 @@ const A = Object.assign({}, WLA, {
   async login(){
     const name = el('loginName').value, pin = el('loginPin').value;
     st.loginName = name; st.busy = true; st.loginError = ''; render();
-    const r = await checkLogin(name, pin, ['admin'], 'This site is for administrators. Operators and supervisors use the main app.');
+    const r = await checkLogin(name, pin, ['admin', 'supervisor'], 'This site is for administrators and supervisors. Operators use the main app.');
     st.busy = false;
     if(r.err){ st.loginError = r.err; render(); return; }
     ME = r.user; sessionSet('admin-user', ME.id); st.screen = 'overview'; st.section = null; render();
   },
   logout(){ ME = null; sessionSet('admin-user', null); st.loginName = ''; st.loginError = ''; clearEditing(); render(); },
-  nav(d){ clearEditing(); st.screen = d.id; st.section = null; render(); },
-  cfgOpen(d){ clearEditing(); st.section = d.id; render(); },
+  nav(d){ if(d.id === 'config' && !isAdminUser()) return; clearEditing(); st.screen = d.id; st.section = null; render(); },
+  cfgOpen(d){ if(!isAdminUser()) return; clearEditing(); st.section = d.id; if(d.id === 'supply'){ st.sHosp = HOSP; st.sName = ''; st.sDept = ''; st.sDepts = []; st.formErr = ''; loadSupplyDepts(HOSP); } render(); },
+  async addSupply(){
+    const name = (st.sName || '').trim(), hosp = st.sHosp || HOSP;
+    if(!name){ st.formErr = 'Type the unit name.'; render(); return; }
+    if(!st.sDept){ st.formErr = 'Choose the department this unit belongs to.'; render(); return; }
+    st.formErr = '';
+    try{
+      await apiCall({ op:'addSupplyRoom', data:{ name, department:st.sDept, hospital:hosp, userId:ME.id } });
+      audit('Added unloading point', name + ' (' + hosp + ')');
+      flash(name + ' was added.'); st.sName = ''; st.sDept = '';
+      if(hosp === HOSP) applySnap(await fetchAll());
+    }catch(e){ st.formErr = e.message || 'Could not add the unloading point.'; }
+    render();
+  },
+  async delSupply(d){
+    const r = S.supplyrooms.find(x => x.id === d.id); if(!r || !confirm('Remove “' + r.name + '”?')) return;
+    try{ await apiCall({ op:'delSupplyRoom', data:{ id:d.id, userId:ME.id } }); S.supplyrooms = S.supplyrooms.filter(x => x.id !== d.id); audit('Removed unloading point', r.name); flash('Removed.'); }
+    catch(e){ flash(e.message || String(e), true); }
+    render();
+  },
   cfgBack(){ clearEditing(); st.section = null; render(); },
   quickUser(){ clearEditing(); st.section = 'users'; st.addUser = true; render(); },
   quickAct(){ clearEditing(); st.section = 'activities'; st.addAct = true; openActForm(null); render(); },
@@ -747,6 +794,8 @@ function onField(e){
 }
 rootEl.addEventListener('change', e => {
   if(wlChange(e)) return;
+  if(e.target.id === 's_hosp'){ st.sHosp = e.target.value; st.sDept = ''; st.sDepts = []; render(); loadSupplyDepts(st.sHosp); return; }
+  if(e.target.id === 's_dept'){ st.sDept = e.target.value; return; }
   onField(e);
   if(e.target.id === 'fl_photo'){ flowOnFile(st.preview, e.target, prevCtx); return; }
   const t = e.target.closest('[data-change]'); if(!t) return;
@@ -762,14 +811,14 @@ rootEl.addEventListener('change', e => {
     S.config.settings.minPin = parseInt(t.value, 10); saveConfig(); audit('Changed minimum PIN length', t.value + ' digits'); flash('Minimum PIN length saved.'); render();
   }
 });
-rootEl.addEventListener('input', e => { if(wlInput(e)) return; if(e.target.id === 'loginName') st.loginName = e.target.value; onField(e); });
+rootEl.addEventListener('input', e => { if(e.target.id === 's_name'){ st.sName = e.target.value; return; } if(wlInput(e)) return; if(e.target.id === 'loginName') st.loginName = e.target.value; onField(e); });
 rootEl.addEventListener('keydown', e => { if(e.key === 'Enter' && (e.target.id === 'loginPin' || e.target.id === 'loginName')) A.login(); });
 
 (async function start(){
   render();
   await boot();
   const sid = sessionGet('admin-user');
-  const u = sid && S.users.find(x => x.id === sid && x.active && x.role === 'admin');
+  const u = sid && S.users.find(x => x.id === sid && x.active && (x.role === 'admin' || x.role === 'supervisor'));
   if(u){ ME = u; st.screen = 'overview'; }
   booted = true; render();
   startPolling(() => {
