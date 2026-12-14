@@ -13,7 +13,7 @@
    the hospital and permissions from the signed-in user instead of the request. */
 
 const UUID = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const TABLES = ['users', 'logs', 'assignments', 'audit', 'settings', 'photos', 'shifts', 'worklists', 'workitems'];
+const TABLES = ['users', 'logs', 'assignments', 'audit', 'settings', 'photos', 'shifts', 'worklists', 'workitems', 'supplyrooms'];
 const CLEARABLE = ['logs', 'photos'];            // the audit log can never be cleared
 const MAX_ROWS = 2000;
 const UDF = Array.from({ length: 20 }, (_, i) => 'udf' + (i + 1));
@@ -77,7 +77,7 @@ function createHandler(query){
   function ensure(){
     if(!ready) ready = (async () => {
       let r;
-      try{ r = await query('select count(*)::int as n from scp.facilities'); await query('select 1 from scp.user_access limit 1'); await query('select 1 from scp.work_lists limit 1'); }
+      try{ r = await query('select count(*)::int as n from scp.facilities'); await query('select 1 from scp.user_access limit 1'); await query('select 1 from scp.work_lists limit 1'); await query('select 1 from scp.supply_rooms limit 1'); }
       catch(e){
         if(e && e.code === '42P01') throw new HttpError(500, 'The database tables are not set up yet. In Neon, open the SQL Editor and run the file schema_core.sql once, then reload.');
         throw e;
@@ -373,6 +373,67 @@ function createHandler(query){
   }
 
   /* ================= runs (the app calls them "logs") ================= */
+  /* ----- clean supply rooms (unloading points) ----- */
+  async function roleUserId(f, uid, roles, msg){
+    const r = await query(`select u.user_id from scp.users u join scp.roles r on r.role_id = u.role_id
+      where u.user_id = $2 and r.code = any($3::text[]) and u.status = 'active' and ` + MEMBER('u'), [f.facility_id, isUuid(uid) ? uid : '00000000-0000-0000-0000-000000000000', '{' + roles.join(',') + '}']);
+    if(!r.rows[0]) throw new HttpError(403, msg);
+    return r.rows[0].user_id;
+  }
+  async function supplyRoomsList(f){
+    const r = await query(`select s.supply_room_id, s.name, d.code as dept_code, d.name as dept_name,
+        coalesce((select json_agg(json_build_object('id', u.user_id, 'name', u.username) order by u.username) from scp.supply_room_users x join scp.users u on u.user_id = x.user_id where x.supply_room_id = s.supply_room_id), '[]'::json) as users
+      from scp.supply_rooms s left join scp.departments d on d.department_id = s.department_id
+      where s.facility_id = $1 and s.active order by lower(s.name)`, [f.facility_id]);
+    return r.rows.map(x => ({ id:x.supply_room_id, name:x.name, department:x.dept_code || '', departmentName:x.dept_name || '', hospital:f.code, hospitalName:f.name, users:x.users || [] }));
+  }
+  async function addSupplyRoom(f, d){
+    await roleUserId(f, d.userId, ['administrator'], 'Only an administrator can add an unloading point.');
+    const name = clean(d.name); if(!name) throw bad('Type the unit name.');
+    if(name.length > 120) throw bad('The unit name is too long.');
+    const dep = await query('select department_id from scp.departments where facility_id = $1 and lower(code) = lower($2) and active', [f.facility_id, String(d.department || '')]);
+    let depId = dep.rows[0] && dep.rows[0].department_id;
+    const dcode = clean(d.department), dname = clean(d.departmentName);
+    if(!depId && dcode && dname && /^[A-Za-z0-9_-]{1,40}$/.test(dcode)){      // a department set up in the app but not yet in the database
+      const ins = await query('insert into scp.departments (facility_id, code, name) values ($1,$2,$3) on conflict (facility_id, code) do update set name = excluded.name returning department_id', [f.facility_id, dcode, dname.slice(0, 80)]);
+      depId = ins.rows[0].department_id;
+    }
+    if(!depId) throw bad('Pick the department this unit belongs to.');
+    const dup = await query('select 1 from scp.supply_rooms where facility_id = $1 and lower(name) = lower($2)', [f.facility_id, name]);
+    if(dup.rows[0]) throw new HttpError(409, 'A supply room named “' + name + '” already exists at ' + f.name + '.');
+    await query('insert into scp.supply_rooms (facility_id, department_id, name, created_by) values ($1,$2,$3,$4)', [f.facility_id, depId, name, d.userId]);
+  }
+  async function delSupplyRoom(f, d){
+    await roleUserId(f, d.userId, ['administrator'], 'Only an administrator can remove an unloading point.');
+    if(!isUuid(d.id)) throw bad('Bad id.');
+    await query('delete from scp.supply_rooms where supply_room_id = $1 and facility_id = $2', [d.id, f.facility_id]);
+  }
+  // rows: [{ room, userName }]. For every room named in the upload, its assigned users are replaced by the users listed for it.
+  async function assignSupplyRooms(f, d){
+    const by = await roleUserId(f, d.by, ['supervisor', 'administrator'], SUPERVISOR_ONLY);
+    const rows = Array.isArray(d.rows) ? d.rows : [];
+    if(!rows.length) throw bad('The file has no rows.');
+    if(rows.length > 2000) throw bad('Up to 2,000 rows at a time.');
+    const rooms = (await query('select supply_room_id, lower(name) as n from scp.supply_rooms where facility_id = $1 and active', [f.facility_id])).rows;
+    const ops = (await query(`select u.user_id, lower(u.username) as un, lower(u.full_name) as fn from scp.users u join scp.roles r on r.role_id = u.role_id where r.code = 'operator' and u.status = 'active' and ` + MEMBER('u'), [f.facility_id])).rows;
+    const plan = new Map(), unknownRooms = new Set(), unknownUsers = new Set();
+    for(const x of rows){
+      const rn = clean(x.room); if(!rn) continue;
+      const room = rooms.find(r => r.n === rn.toLowerCase());
+      if(!room){ unknownRooms.add(rn); continue; }
+      if(!plan.has(room.supply_room_id)) plan.set(room.supply_room_id, new Set());
+      const un = clean(x.userName); if(!un) continue;
+      const u = ops.find(o => o.un === un.toLowerCase() || o.fn === un.toLowerCase());
+      if(!u){ unknownUsers.add(un); continue; }
+      plan.get(room.supply_room_id).add(u.user_id);
+    }
+    for(const [rid, users] of plan){
+      await query('delete from scp.supply_room_users where supply_room_id = $1', [rid]);
+      for(const uid of users) await query('insert into scp.supply_room_users (supply_room_id, user_id, assigned_by) values ($1,$2,$3) on conflict do nothing', [rid, uid, by]);
+    }
+    return { rooms:plan.size, unknownRooms:[...unknownRooms], unknownUsers:[...unknownUsers] };
+  }
+
   /* ----- work lists (recalls) ----- */
   const SUPERVISOR_ONLY = 'Only a supervisor or administrator can do that.';
   async function supervisorId(f, uid){
@@ -648,6 +709,14 @@ function createHandler(query){
         await query('insert into scp.user_facilities (user_id, facility_id) values ($1,$2) on conflict do nothing', [who.rows[0].user_id, ins.rows[0].facility_id]);
         return send(200, { ok:true, row:{ code, name } });
       }
+      if(op === 'hospitalDepartments'){               // the departments of one hospital, for the Unloading point form
+        const f2 = await facility(String((data || {}).hospital || hospital || ''));
+        const r = await query('select code, name from scp.departments where facility_id = $1 and active order by sort_order, name', [f2.facility_id]);
+        return send(200, { rows:r.rows });
+      }
+      if(op === 'addSupplyRoom'){ const f2 = await facility(String((data || {}).hospital || hospital || '')); await addSupplyRoom(f2, data || {}); return send(200, { ok:true }); }
+      if(op === 'delSupplyRoom'){ const f2 = await facility(hospital); await delSupplyRoom(f2, data || {}); return send(200, { ok:true }); }
+      if(op === 'assignSupplyRooms'){ const f2 = await facility(hospital); return send(200, Object.assign({ ok:true }, await assignSupplyRooms(f2, data || {}))); }
       if(op === 'assignWork'){ const f1 = await facility(hospital); const n = await assignWork(f1, data || {}); return send(200, { ok:true, n }); }
       if(!TABLES.includes(table)) return send(400, { error:'Unknown table.' });
       const f = await facility(hospital);
@@ -659,6 +728,7 @@ function createHandler(query){
         else if(table === 'assignments') rows = await assignmentsList(f);
         else if(table === 'audit') rows = await auditList(f);
         else if(table === 'worklists') rows = await workListsList(f);
+        else if(table === 'supplyrooms') rows = await supplyRoomsList(f);
         else if(table === 'workitems') rows = await workItemsList(f, b.userId);
         else if(table === 'shifts'){
           const r = await query("select shift_id, code, name, to_char(start_time, 'HH24:MI') as s, to_char(end_time, 'HH24:MI') as e from scp.shift_definitions where active order by start_time");
