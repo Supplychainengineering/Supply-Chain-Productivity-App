@@ -79,7 +79,7 @@ function configHub(){
       ${tile('departments', '🏢', 'Departments', `${deps.filter(d => d.enabled).length} active of ${deps.length}`, 'var(--instruments)')}
       ${tile('settings', '⚙️', 'App settings', 'Name, work rules, PINs', 'var(--replenish)')}
       ${API ? tile('hospitals', '🏥', 'Hospitals', pl(S.hospitals.length, 'hospital') + ' · tap to add one', 'var(--returns, var(--calldown))') : ''}
-      ${API ? tile('supply', '📦', 'Unloading points', pl(S.supplyrooms.length, 'supply room') + ' · tap to add one', 'var(--receiving, var(--putaway))') : ''}
+      ${tile('supply', '📦', 'Unloading points', API ? pl((S.supplyrooms || []).length, 'supply room') + ' · tap to add one' : 'Needs the shared database', 'var(--receiving, var(--putaway))')}
       ${tile('qr', '🔳', 'QR codes', `${qrLocations().length} locations to print`, 'var(--putaway)')}
       ${tile('data', '🗂', 'Run data & audit', `${S.logs.length} records · ${S.audit.length} changes logged`, 'var(--expiry)')}
     </div>
@@ -111,12 +111,13 @@ async function loadSupplyDepts(code){
   render();
 }
 function supplySection(){
+  if(!API) return `<div class="screen">${cfgHeader('Unloading points')}<div class="panel"><b>Unloading points need the shared database.</b><div class="mini" style="margin-top:4px;">They are available once the app is connected to Neon.</div></div></div>`;
   const acc = userAccess(ME).hospitals, hosp = S.hospitals.filter(h => !acc.length || acc.includes(h.code) || h.code === HOSP);
   const sh = st.sHosp || HOSP, depts = st.sDepts || [];
   return `<div class="screen">${cfgHeader('Unloading points')}
     <div class="mini" style="margin-bottom:10px;">Unloading points are the clean supply rooms. Add each one here with the department it belongs to. A supervisor then uploads who covers each room (Dashboard tab). Showing the rooms at <b>${esc((S.hospitals.find(h => h.code === HOSP) || {}).name || HOSP)}</b>; sign in to another hospital to see its rooms.</div>
     ${flashHtml()}
-    ${S.supplyrooms.length ? S.supplyrooms.map(r => `<div class="panel" style="padding:11px 14px;"><div class="row"><span style="font-size:20px;">📦</span><div class="grow"><div style="font-weight:600; font-size:13.5px;">${esc(r.name)}</div>
+    ${(S.supplyrooms || []).length ? S.supplyrooms.map(r => `<div class="panel" style="padding:11px 14px;"><div class="row"><span style="font-size:20px;">📦</span><div class="grow"><div style="font-weight:600; font-size:13.5px;">${esc(r.name)}</div>
       <div class="mini">${esc(r.departmentName || 'No department')} · ${esc(r.hospitalName)}<br>${r.users.length ? 'Assigned: ' + r.users.map(u => esc(u.name)).join(', ') : 'No user assigned yet'}</div></div>
       <button class="btn sm danger" data-do="delSupply" data-id="${r.id}">Remove</button></div></div>`).join('') : '<div class="mini" style="padding:8px 2px;">No unloading points yet. Add the first one below.</div>'}
     <div class="sec-title">Add an unloading point</div>
