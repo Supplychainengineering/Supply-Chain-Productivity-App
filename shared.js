@@ -755,7 +755,11 @@ function listsView(){
   const upload = `<div class="panel">
       <div style="font-weight:600; margin-bottom:2px;">New work list</div>
       <label class="f" style="margin-top:6px;">Type of work</label><select id="up_kind"><option value="recall">Recall (find the item, scan bins, count)</option><option value="conversion" ${conv ? 'selected' : ''}>Item conversion (replace the old item with the new one)</option></select>
-      <div class="mini" style="margin-top:8px;">Upload a spreadsheet (.xlsx or .csv) with the columns ${conv ? '<b>Old Item #, Old Description, New Item #, New Description, Room Name</b>' : '<b>Item #, Description, Manufacturer Name, Room Name</b>'}. <a data-do="dlTemplate">Download a template</a></div>
+      <div style="margin-top:10px; padding:10px 12px; border:1px dashed var(--line); border-radius:10px;">
+        <div class="mini"><b>Step 1.</b> Download the sample file and fill it in. It has these columns: ${conv ? '<b>Old Item #, Old Description, New Item #, New Description, Room Name</b>' : '<b>Item #, Description, Manufacturer Name, Room Name</b>'}. Replace the example rows with yours (one line per item per room).</div>
+        <button class="btn sm" style="margin-top:8px;" data-do="dlTemplate">⬇ Download sample CSV</button>
+      </div>
+      <div class="mini" style="margin-top:10px;"><b>Step 2.</b> Upload the finished file (.csv or .xlsx) below.</div>
       <label class="f">Title</label><input type="text" id="up_title" value="${esc(up ? up.title : '')}" placeholder="${conv ? 'e.g. Bone screw box of 20 conversion' : 'e.g. Bone screw recall'}">
       <label class="f">${conv ? 'Reference (optional)' : 'Recall reference (optional)'}</label><input type="text" id="up_ref" value="${esc(up ? up.ref : '')}" placeholder="e.g. FDA Z-1234-2026">
       <label class="f">Spreadsheet</label><input type="file" id="up_file" accept=".csv,.xlsx,.xls,text/csv">
@@ -827,7 +831,7 @@ async function readUpload(file){
 
 
 const WLA = {
-  dlTemplate(){ const c = WL.up && WL.up.kind === 'conversion'; downloadText(c ? 'Item conversion template.csv' : 'Recall list template.csv', c ? conversionTemplateCsv() : workTemplateCsv()); },
+  dlTemplate(){ const c = WL.up && WL.up.kind === 'conversion'; downloadText(c ? 'Item conversion sample.csv' : 'Recall list sample.csv', c ? conversionTemplateCsv() : workTemplateCsv()); },
   async createList(){
     const up = WL.up; if(!up || !up.items.length || WL.busy) return;
     if(!up.title.trim()){ up.problems = ['Give the list a title first.']; render(); return; }
