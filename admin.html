@@ -107,7 +107,14 @@ function hospitalsSection(){
 
 /* ----- unloading points (clean supply rooms) ----- */
 async function loadSupplyDepts(code){
-  try{ st.sDepts = (await apiCall({ op:'hospitalDepartments', data:{ hospital:code } })).rows; }catch(e){ st.sDepts = []; }
+  let rows = [];
+  st.sErr = '';
+  try{ rows = (await apiCall({ op:'hospitalDepartments', data:{ hospital:code } })).rows || []; }
+  catch(e){ st.sErr = 'Could not load the hospital\'s departments from the database (' + (e.message || e) + '). Showing the departments set up in this app.'; }
+  if(code === HOSP){      // departments created on the Departments screen count too, even if the database has not seen them yet
+    getDepartments().filter(d => d.enabled).forEach(d => { if(!rows.some(r => String(r.code).toLowerCase() === String(d.id).toLowerCase())) rows.push({ code:d.id, name:d.name }); });
+  }
+  st.sDepts = rows; st.sLoaded = true;
   render();
 }
 function supplySection(){
@@ -124,7 +131,8 @@ function supplySection(){
     <div class="panel" style="border-color:var(--instruments);">
       <label class="f" style="margin-top:0;">Unit name</label><input type="text" id="s_name" value="${esc(st.sName || '')}" placeholder="e.g. 4 West Clean Supply" maxlength="120">
       <label class="f">Hospital</label><select id="s_hosp">${hosp.map(h => `<option value="${esc(h.code)}" ${h.code === sh ? 'selected' : ''}>${esc(h.name)}</option>`).join('')}</select>
-      <label class="f">Department it belongs to</label><select id="s_dept"><option value="">${depts.length ? 'Choose…' : 'Loading…'}</option>${depts.map(d => `<option value="${esc(d.code)}" ${d.code === st.sDept ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select>
+      <label class="f">Department it belongs to</label><select id="s_dept"><option value="">${depts.length ? 'Choose…' : st.sLoaded ? 'No departments found' : 'Loading…'}</option>${depts.map(d => `<option value="${esc(d.code)}" ${d.code === st.sDept ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select>
+      ${st.sErr ? `<div class="mini" style="margin-top:8px;">${esc(st.sErr)}</div>` : ''}
       ${st.formErr ? `<div class="err" style="margin-top:12px;">${esc(st.formErr)}</div>` : ''}
       <div class="btn-row"><button class="btn primary" data-do="addSupply">Add unloading point</button></div>
     </div>
@@ -488,14 +496,14 @@ const A = Object.assign({}, WLA, {
   },
   logout(){ ME = null; sessionSet('admin-user', null); st.loginName = ''; st.loginError = ''; clearEditing(); render(); },
   nav(d){ if(d.id === 'config' && !isAdminUser()) return; clearEditing(); st.screen = d.id; st.section = null; render(); },
-  cfgOpen(d){ if(!isAdminUser()) return; clearEditing(); st.section = d.id; if(d.id === 'supply'){ st.sHosp = HOSP; st.sName = ''; st.sDept = ''; st.sDepts = []; st.formErr = ''; loadSupplyDepts(HOSP); } render(); },
+  cfgOpen(d){ if(!isAdminUser()) return; clearEditing(); st.section = d.id; if(d.id === 'supply'){ st.sHosp = HOSP; st.sName = ''; st.sDept = ''; st.sDepts = []; st.sLoaded = false; st.sErr = ''; st.formErr = ''; loadSupplyDepts(HOSP); } render(); },
   async addSupply(){
     const name = (st.sName || '').trim(), hosp = st.sHosp || HOSP;
     if(!name){ st.formErr = 'Type the unit name.'; render(); return; }
     if(!st.sDept){ st.formErr = 'Choose the department this unit belongs to.'; render(); return; }
     st.formErr = '';
     try{
-      await apiCall({ op:'addSupplyRoom', data:{ name, department:st.sDept, hospital:hosp, userId:ME.id } });
+      await apiCall({ op:'addSupplyRoom', data:{ name, department:st.sDept, departmentName:((st.sDepts || []).find(x => x.code === st.sDept) || {}).name || '', hospital:hosp, userId:ME.id } });
       audit('Added unloading point', name + ' (' + hosp + ')');
       flash(name + ' was added.'); st.sName = ''; st.sDept = '';
       if(hosp === HOSP) applySnap(await fetchAll());
@@ -795,7 +803,7 @@ function onField(e){
 }
 rootEl.addEventListener('change', e => {
   if(wlChange(e)) return;
-  if(e.target.id === 's_hosp'){ st.sHosp = e.target.value; st.sDept = ''; st.sDepts = []; render(); loadSupplyDepts(st.sHosp); return; }
+  if(e.target.id === 's_hosp'){ st.sHosp = e.target.value; st.sDept = ''; st.sDepts = []; st.sLoaded = false; render(); loadSupplyDepts(st.sHosp); return; }
   if(e.target.id === 's_dept'){ st.sDept = e.target.value; return; }
   onField(e);
   if(e.target.id === 'fl_photo'){ flowOnFile(st.preview, e.target, prevCtx); return; }
