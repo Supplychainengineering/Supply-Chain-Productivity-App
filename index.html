@@ -23,7 +23,7 @@ const ALLOWED = {
 function sessionRoleOk(u){ return !!ALLOWED[u.role]; }
 function forceSignOut(){ ME = null; sessionSet('user', null); st.screen = 'login'; st.department = null; st.loginError = 'Your account was changed. Please sign in again.'; render(); }
 const st = {
-  screen:'login', kindFilter:null, rm:null, up:null, listId:null, openRoom:null, department:null, activity:null, assignmentId:null, run:null,
+  screen:'login', roomList:false, kindFilter:null, rm:null, up:null, listId:null, openRoom:null, department:null, activity:null, assignmentId:null, run:null,
   loginName:'', loginError:'', showDemo:false, busy:false,
 };
 function selfStart(){ return S.config.settings.allowSelfStart; }
@@ -101,8 +101,8 @@ function bottomNav(){
     `<div class="nav-btn ${activeFor(s) ? 'active' : ''}" data-do="nav" data-id="${s}"><span class="ic">${ic}</span>${label}</div>`).join('')}</div>`;
 }
 function recallCard(){
-  const n = API ? myRooms().filter(r => r.open > 0).length : 0;
-  return n ? `<div class="assign-card" style="--accent:var(--recalls)" data-do="openRecalls"><span class="icon">🚨</span><div class="grow"><div class="name">Rooms to check</div><div class="mini">${n} room${n === 1 ? '' : 's'} assigned to you</div></div><span class="chev">›</span></div>` : '';
+  const all = API ? myRooms() : [], n = all.filter(r => r.open > 0).length, d = all.length - n;
+  return all.length ? `<div class="assign-card" style="--accent:var(--recalls)" data-do="openRecalls"><span class="icon">🚨</span><div class="grow"><div class="name">Recalls and item conversion</div><div class="mini">${n ? n + ' open work available' : 'No open work'} · ${d} completed</div></div><span class="chev">›</span></div>` : '';
 }
 function deptView(){
   return `<div class="screen">
@@ -235,16 +235,28 @@ function myRooms(){      // the rooms assigned to me on open lists
 function recallsView(){
   const kf = st.kindFilter, KL = { recall:'Recalls', conversion:'Item conversion' };
   const rooms = myRooms().filter(r => !kf || r.kind === kf), todo = rooms.filter(r => r.open > 0), done = rooms.filter(r => r.open === 0);
+  const title = kf === 'conversion' ? '🔄 Item conversion' : kf === 'recall' ? '🚨 Recalls' : '🚪 Recalls and item conversion';
   const card = r => `<div class="assign-card" style="--accent:var(--recalls)" data-do="openRoom" data-list="${r.listId}" data-room="${esc(r.room)}">
       <span class="icon">${r.kind === 'conversion' ? '🔄' : '🚪'}</span><div class="grow"><div class="name">${esc(r.room)}</div>
-      <div class="mini">${kf ? '' : (KL[r.kind] || '') + ' · '}${esc(r.title)}${r.reference ? ' · ' + esc(r.reference) : ''} · ${r.open} of ${r.total} item${r.total === 1 ? '' : 's'} left</div></div><span class="chev">›</span></div>`;
+      <div class="mini">${kf ? '' : (KL[r.kind] || '') + ' · '}${esc(r.title)}${r.reference ? ' · ' + esc(r.reference) : ''} · ${r.total} item${r.total === 1 ? '' : 's'}</div></div><span class="chev">›</span></div>`;
+  let body;
+  if(!st.roomList){      // first the totals, then tap in to see the rooms
+    body = `<div class="panel" style="text-align:center; padding:20px 16px;">
+        <div class="stat-row" style="margin:0 0 14px;">
+          <div class="stat-chip"><div class="num">${todo.length}</div><div class="lbl">OPEN WORK</div></div>
+          <div class="stat-chip"><div class="num">${done.length}</div><div class="lbl">COMPLETED</div></div>
+        </div>
+        ${todo.length ? `<button class="primary-btn" data-do="showRooms">${todo.length} open work available · Start</button>`
+          : '<div style="font-weight:600;">No open work</div><div class="mini" style="margin-top:4px;">Your supervisor will assign more after the next upload.</div>'}
+      </div>`;
+  } else {
+    body = todo.length ? `<div class="sec-title" style="margin-top:6px;">Open work <span class="chip prog">${todo.length}</span></div>${todo.map(card).join('')}`
+      : '<div class="empty-dept"><span class="icon">✅</span><b>No open work</b><br>All your rooms are done.</div>';
+  }
   return `<div class="screen">
-    <div class="task-header"><button class="back-btn" data-do="back">←</button><div><div class="task-title">${kf === 'conversion' ? '🔄 Item conversion' : kf === 'recall' ? '🚨 Recalls' : '🚪 Room work'}</div><div class="task-sub">${esc(ME.name)}</div></div></div>
-    ${flashHtml()}
-    ${todo.length ? `<div class="sec-title" style="margin-top:6px;">Your rooms <span class="chip prog">${todo.length}</span></div>${todo.map(card).join('')}`
-      : '<div class="empty-dept"><span class="icon">📭</span>No rooms are assigned to you right now.<br>Your supervisor assigns rooms after uploading the list.</div>'}
-    ${done.length ? `<div class="sec-title">Finished</div>${done.map(r => `<div class="panel" style="padding:10px 14px;"><span class="chip ok">Done</span> <b style="margin-left:6px;">${esc(r.room)}</b> <span class="mini">· ${esc(r.title)}</span></div>`).join('')}` : ''}
-    ${kf && getActivities().some(a => a.id === (kf === 'conversion' ? 'conversion' : 'recalls')) ? `<div class="mini" style="margin-top:14px;"><a data-do="oneOffRecall">${kf === 'conversion' ? 'Convert a single item (no list)' : 'Pull a single recalled item (no list)'}</a></div>` : ''}
+    <div class="task-header"><button class="back-btn" data-do="back">←</button><div><div class="task-title">${title}</div><div class="task-sub">${esc(ME.name)}</div></div></div>
+    ${flashHtml()}${body}
+    ${kf && !st.roomList && getActivities().some(a => a.id === (kf === 'conversion' ? 'conversion' : 'recalls')) ? `<div class="mini" style="margin-top:14px;"><a data-do="oneOffRecall">${kf === 'conversion' ? 'Convert a single item (no list)' : 'Pull a single recalled item (no list)'}</a></div>` : ''}
   </div>`;
 }
 function roomItems(){ const rm = st.rm; return S.workitems.filter(i => i.assignedTo === ME.id && i.listId === rm.listId && sameRoom(i.room, rm.room)); }
@@ -265,8 +277,8 @@ function roomView(){
       <label class="f">Quantity replaced</label><input type="number" id="rm_qty" inputmode="decimal" min="0" value="${esc(rm.qty)}" placeholder="0">
       <label class="f">Unit of measure</label><select id="rm_uom"><option value="">Choose…</option>${UOMS.map(u => `<option value="${u[0]}" ${rm.uom === u[0] ? 'selected' : ''}>${u[0]} · ${u[1]}</option>`).join('')}</select>
       ${rm.err ? `<div class="err" style="margin-top:8px;">${esc(rm.err)}</div>` : ''}
-      <button class="primary-btn" style="margin-top:12px;" data-do="rmSaveConv" ${st.busy ? 'disabled' : ''}>${st.busy ? 'Saving…' : 'Save item'}</button>
-      <button class="btn block" style="margin-top:8px;" data-do="rmNotFound" ${st.busy ? 'disabled' : ''}>None found in this room</button>
+      <button class="primary-btn" style="margin-top:12px;" data-do="rmSaveConv">Done with item</button>
+      <button class="btn block" style="margin-top:8px;" data-do="rmNotFound">None found in this room</button>
       <div class="mini" style="margin-top:10px; text-align:center;"><a data-do="rmCancelItem">Back to the list</a></div>
     </div>` : it ? `<div class="panel">
       <div style="font-weight:600; font-size:16px;">${esc(it.itemNumber)}</div>
@@ -278,33 +290,47 @@ function roomView(){
       <input type="number" id="rm_qty" inputmode="decimal" min="0" value="${esc(rm.qty)}" placeholder="0">
       ${rm.err ? `<div class="err" style="margin-top:8px;">${esc(rm.err)}</div>` : ''}
       <button class="btn block" style="margin-top:10px;" data-do="rmAddBin">＋ Add another bin</button>
-      <button class="primary-btn" style="margin-top:10px;" data-do="rmSave" ${st.busy ? 'disabled' : ''}>${st.busy ? 'Saving…' : 'Save item'}</button>
-      <button class="btn block" style="margin-top:8px;" data-do="rmNotFound" ${st.busy ? 'disabled' : ''}>Not found in this room</button>
+      <button class="primary-btn" style="margin-top:10px;" data-do="rmSave">Done with item</button>
+      <button class="btn block" style="margin-top:8px;" data-do="rmNotFound">Not found in this room</button>
       <div class="mini" style="margin-top:10px; text-align:center;"><a data-do="rmCancelItem">Back to the list</a></div>
     </div>` : '';
   } else {
-    body = items.map(i => `<div class="panel" style="padding:12px 14px;" ${i.status === 'open' ? `data-do="rmPick" data-id="${i.id}"` : ''}>
-      <div class="row"><div class="grow"><div style="font-weight:600;">${esc(i.itemNumber)}</div><div class="mini">${esc(i.description)}${i.manufacturer ? ' · ' + esc(i.manufacturer) : ''}</div>
-      ${l && l.kind === 'conversion' ? `<div class="mini">→ ${esc(i.newItem)}${i.status === 'found' ? ' · replaced ' + esc(i.qty) + ' ' + esc(i.uom) : ''}</div>` : i.status === 'found' ? `<div class="mini">${i.bins.map(b => 'Bin ' + esc(b.bin) + ' × ' + esc(b.qty)).join(' · ')}</div>` : ''}</div>
-      ${i.status === 'open' ? '<span class="chev">›</span>' : i.status === 'found' ? `<span class="chip ok">${l && l.kind === 'conversion' ? 'Replaced' : 'Found'}</span>` : '<span class="chip">' + (l && l.kind === 'conversion' ? 'None' : 'Not found') + '</span>'}</div></div>`).join('')
-      + `<div class="mini" style="text-align:center;">${l && l.kind === 'conversion' ? 'Tap an item, swap it and enter how many you replaced.' : 'Tap an item, scan its bin and enter the quantity.'}</div>`;
+    const conv = !!l && l.kind === 'conversion', pending = items.filter(i => i.status === 'open'), ready = pending.filter(i => rm.draft[i.id]).length;
+    const sum = (x, i) => !x ? '' : x.status === 'not_found' ? (conv ? 'None found' : 'Not found') : conv ? 'Replace ' + esc(x.qty) + ' ' + esc(x.uom) + ' → ' + esc(i.newItem) : x.bins.map(b => 'Bin ' + esc(b.bin) + ' × ' + esc(b.qty)).join(' · ');
+    body = items.map(i => { const d = i.status === 'open' ? rm.draft[i.id] : null;
+      return `<div class="panel" style="padding:12px 14px;" ${i.status === 'open' ? `data-do="rmPick" data-id="${i.id}"` : ''}>
+      <div class="row"><div class="grow"><div style="font-weight:600;">${esc(i.itemNumber)}</div>${i.description || i.manufacturer ? `<div class="mini">${esc(i.description)}${i.description && i.manufacturer ? ' · ' : ''}${esc(i.manufacturer)}</div>` : ''}
+      ${conv && !d ? `<div class="mini">→ ${esc(i.newItem)}</div>` : ''}${d ? `<div class="mini">${sum(d, i)}</div>` : ''}</div>
+      ${i.status !== 'open' ? '<span class="chip ok">Saved</span>' : d ? '<span class="chip ok">Ready</span>' : '<span class="chev">›</span>'}</div></div>`; }).join('')
+      + `<div class="mini" style="text-align:center; margin:4px 0 10px;">${conv ? 'Tap each item, swap it and enter how many you replaced.' : 'Tap each item, scan its bins and enter the quantity taken from each bin.'}<br>${ready} of ${pending.length} ready. Then save the room.</div>
+      ${rm.err ? `<div class="err">${esc(rm.err)}</div>` : ''}
+      <button class="primary-btn" data-do="rmSaveRoom" ${st.busy || ready < pending.length ? 'disabled' : ''}>${st.busy ? 'Saving…' : 'Save room'}</button>`;
   }
   return `<div class="screen" style="--accent:var(--recalls)">
     <div class="task-header"><button class="back-btn" data-do="rmBack">←</button><div><div class="task-title">🚪 ${esc(rm.room)}</div><div class="task-sub">${l ? esc(l.title) : ''}</div></div></div>
     ${body}</div>`;
 }
-async function rmSaveResult(it, res){
-  const rm = st.rm; st.busy = true; rm.err = ''; render();
-  try{
-    await apiCall({ op:'put', table:'workitems', id:it.id, data:{ result:Object.assign({ userId:ME.id }, res) } });
-    it.status = res.status; it.bins = res.bins || []; it.note = res.note || ''; it.doneBy = ME.name; it.doneAt = Date.now();
-    if(res.qty != null){ it.qty = res.qty; it.uom = res.uom; } else if(res.status === 'not_found'){ it.qty = 0; it.uom = ''; }
-    const conv = (listById(rm.listId) || {}).kind === 'conversion';
-    rm.steps.push({ sid:'item-' + (rm.steps.length + 1), type:'text', label:'Item ' + it.itemNumber, value:res.status === 'found' ? (conv ? it.qty + ' ' + it.uom + ' → ' + it.newItem : it.bins.map(b => 'Bin ' + b.bin + ' × ' + b.qty).join('; ')) : (conv ? 'None found' : 'Not found'), secs:0, at:Date.now() });
-    rm.cur = null; rm.bins = []; rm.bin = ''; rm.qty = ''; rm.uom = '';
-  }catch(e){ rm.err = 'Not saved: ' + (e.message || e) + ' Try again.'; }
+function rmDraftItem(it, res){       // kept on the phone until the whole room is saved
+  const rm = st.rm; rm.draft[it.id] = res; rm.cur = null; rm.bins = []; rm.bin = ''; rm.qty = ''; rm.uom = ''; rm.err = ''; render();
+}
+async function rmCommit(it, res){
+  const rm = st.rm;
+  await apiCall({ op:'put', table:'workitems', id:it.id, data:{ result:Object.assign({ userId:ME.id }, res) } });
+  it.status = res.status; it.bins = res.bins || []; it.note = res.note || ''; it.doneBy = ME.name; it.doneAt = Date.now();
+  if(res.qty != null){ it.qty = res.qty; it.uom = res.uom; } else if(res.status === 'not_found'){ it.qty = 0; it.uom = ''; }
+  const conv = (listById(rm.listId) || {}).kind === 'conversion';
+  rm.steps.push({ sid:'item-' + (rm.steps.length + 1), type:'text', label:'Item ' + it.itemNumber, value:res.status === 'found' ? (conv ? it.qty + ' ' + it.uom + ' → ' + it.newItem : it.bins.map(b => 'Bin ' + b.bin + ' × ' + b.qty).join('; ')) : (conv ? 'None found' : 'Not found'), secs:0, at:Date.now() });
+  delete rm.draft[it.id];
+}
+async function rmSaveRoom(){
+  const rm = st.rm; if(st.busy) return;
+  const pending = roomItems().filter(i => i.status === 'open');
+  if(pending.some(i => !rm.draft[i.id])){ rm.err = 'Finish every item in the room first.'; render(); return; }
+  st.busy = true; rm.err = ''; render();
+  try{ for(const it of pending) await rmCommit(it, rm.draft[it.id]); }
+  catch(e){ rm.err = 'Not saved: ' + (e.message || e) + ' Tap Save room to try again.'; }
   st.busy = false;
-  if(!rm.err && !roomItems().some(i => i.status === 'open')) finishRoom(); else render();
+  if(!rm.err) finishRoom(); else render();
 }
 function finishRoom(){
   const rm = st.rm, a = actById((listById(rm.listId) || {}).kind === 'conversion' ? 'conversion' : 'recalls'), now = Date.now();
@@ -365,10 +391,10 @@ const A = Object.assign({},  WLA, {
   nav(d){ st.screen = (d.id === 'home' && !st.department && selfStart()) ? 'dept' : d.id; render(); },
   pickDept(d){ st.department = d.id; st.screen = 'home'; render(); },
   changeDept(){ st.department = null; st.screen = 'dept'; render(); },
-  startAct(d){ const a = actById(d.id); if(!a) return; if((a.id === 'recalls' || a.id === 'conversion') && API){ st.kindFilter = a.id === 'recalls' ? 'recall' : 'conversion'; st.screen = 'recalls'; render(); return; } startActivity(a, null); },
+  startAct(d){ const a = actById(d.id); if(!a) return; if((a.id === 'recalls' || a.id === 'conversion') && API){ st.roomList = false; st.kindFilter = a.id === 'recalls' ? 'recall' : 'conversion'; st.screen = 'recalls'; render(); return; } startActivity(a, null); },
   oneOffRecall(){ const a = actById(st.kindFilter === 'conversion' ? 'conversion' : 'recalls'); if(a) startActivity(a, null); },
-  openRecalls(){ st.kindFilter = null; st.screen = 'recalls'; render(); },
-  openRoom(d){ st.rm = { listId:d.list, room:d.room, scanned:false, cur:null, bins:[], bin:'', qty:'', err:'', steps:[], startedAt:Date.now() }; st.screen = 'room'; render(); },
+  openRecalls(){ st.roomList = false; st.kindFilter = null; st.screen = 'recalls'; render(); },
+  openRoom(d){ st.rm = { listId:d.list, room:d.room, scanned:false, cur:null, draft:{}, bins:[], bin:'', qty:'', err:'', steps:[], startedAt:Date.now() }; st.screen = 'room'; render(); },
   rmBack(){ if(st.rm && st.rm.cur){ st.rm.cur = null; st.rm.bins = []; render(); return; } st.rm = null; st.screen = 'recalls'; render(); },
   rmScanRoom(){
     const rm = st.rm;
@@ -381,8 +407,10 @@ const A = Object.assign({},  WLA, {
     const rm = st.rm; if(st.busy) return; const qty = Number(rm.qty);
     if(rm.qty === '' || !isFinite(qty) || qty <= 0){ rm.err = 'Enter how many you replaced.'; render(); return; }
     if(!rm.uom){ rm.err = 'Choose the unit of measure.'; render(); return; }
-    const it = roomItems().find(i => i.id === rm.cur); if(it) await rmSaveResult(it, { status:'found', qty, uom:rm.uom });
+    const it = roomItems().find(i => i.id === rm.cur); if(it) rmDraftItem(it, { status:'found', qty, uom:rm.uom });
   },
+  rmSaveRoom(){ return rmSaveRoom(); },
+  showRooms(){ st.roomList = true; render(); },
   rmCancelItem(){ st.rm.cur = null; st.rm.bins = []; render(); },
   rmScanBin(){
     const rm = st.rm;
@@ -395,14 +423,14 @@ const A = Object.assign({},  WLA, {
     const rm = st.rm; if(st.busy) return;
     if((rm.bin || rm.qty !== '') && !rmTakeBin()){ render(); return; }
     if(!rm.bins.length){ rm.err = 'Scan a bin and enter the quantity, or tap “Not found in this room”.'; render(); return; }
-    const it = roomItems().find(i => i.id === rm.cur); if(it) await rmSaveResult(it, { status:'found', bins:rm.bins.map(b => ({ bin:b.bin, qty:b.qty })) });
+    const it = roomItems().find(i => i.id === rm.cur); if(it) rmDraftItem(it, { status:'found', bins:rm.bins.map(b => ({ bin:b.bin, qty:b.qty })) });
   },
   async rmNotFound(){
     const rm = st.rm; if(st.busy) return;
-    const it = roomItems().find(i => i.id === rm.cur); if(it) await rmSaveResult(it, { status:'not_found' });
+    const it = roomItems().find(i => i.id === rm.cur); if(it) rmDraftItem(it, { status:'not_found' });
   },
   startAssigned(d){ const as = S.assignments.find(x => x.id === d.id); const a = as && actById(as.activityId); if(a) startActivity(a, as.id); },
-  back(){ goHome(); }, done(){ goHome(); },
+  back(){ if(st.screen === 'recalls' && st.roomList){ st.roomList = false; render(); return; } goHome(); }, done(){ goHome(); },
   assign(){
     const op = userById(el('as_op').value), a = actById(el('as_act').value);
     if(!op || !a){ flash('Pick an operator and an activity.', true); render(); return; }

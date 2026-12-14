@@ -671,56 +671,45 @@ function downloadText(name, text){
 }
 /* rows → [{itemNumber, description, manufacturer, room}] plus problems. Columns are found by their names: Item #, Description, Manufacturer, Room Name. */
 const UOMS = [['EA','Each'],['BX','Box'],['CS','Case'],['PK','Pack'],['BG','Bag'],['RL','Roll'],['PR','Pair'],['ST','Set']];
-function readConversionRows(grid){
-  const out = { items:[], problems:[] };
+function normHead(s){ return String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]/g, ''); }
+/* A spreadsheet row can name the operator who should do it (User Name). Unknown names are flagged and left unassigned. */
+function matchUser(name){
+  const n = String(name || '').trim().toLowerCase(); if(!n) return null;
+  return operators().find(o => String(o.name).trim().toLowerCase() === n) || null;
+}
+function parseWorkGrid(grid, kind){
+  const out = { items:[], problems:[] }, conv = kind === 'conversion';
   if(!grid.length){ out.problems.push('The file is empty.'); return out; }
-  const norm = s => String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]/g, '');
-  const head = grid[0].map(norm), find = (...names) => head.findIndex(h => names.some(n => h === n));
-  const ci = { old:find('olditem', 'olditemnumber', 'olditemno', 'currentitem', 'currentitemnumber'), oldDesc:find('olddescription', 'currentdescription'),
-    nw:find('newitem', 'newitemnumber', 'newitemno'), nwDesc:find('newdescription'), room:find('roomname', 'room', 'location') };
-  const need = [['old', 'Old Item #'], ['nw', 'New Item #'], ['room', 'Room Name']].filter(x => ci[x[0]] < 0);
-  need.forEach(x => out.problems.push('No “' + x[1] + '” column found in the first row.'));
+  const head = grid[0].map(normHead), find = names => head.findIndex(h => names.includes(h));
+  const ci = conv
+    ? { item:find(['olditem', 'olditemnumber', 'olditemno', 'currentitem', 'currentitemnumber']), nw:find(['newitem', 'newitemnumber', 'newitemno']),
+        desc:find(['olddescription', 'currentdescription']), nwDesc:find(['newdescription']) }
+    : { item:find(['item', 'itemnumber', 'itemno', 'sku', 'material']), desc:find(['description', 'itemdescription', 'desc']), mfr:find(['manufacturer', 'manufacturername', 'mfr']) };
+  ci.room = find(['roomname', 'room', 'location']); ci.user = find(['username', 'user', 'assignedto', 'operator', 'employee']);
+  const need = conv ? [['item', 'Old Item #'], ['nw', 'New Item #'], ['room', 'Room Name']] : [['item', 'Item'], ['room', 'Room Name']];
+  need.filter(x => ci[x[0]] < 0).forEach(x => out.problems.push('No “' + x[1] + '” column found in the first row.'));
   if(out.problems.length) return out;
-  const seen = new Set();
+  const seen = new Set(), unknown = new Set();
   grid.slice(1).forEach((r, i) => {
     const g = k => ci[k] >= 0 ? String(r[ci[k]] == null ? '' : r[ci[k]]).trim() : '';
-    const x = { itemNumber:g('old'), description:g('oldDesc'), newItemNumber:g('nw'), newDescription:g('nwDesc'), room:g('room'), manufacturer:'' };
-    if(!x.itemNumber && !x.newItemNumber && !x.room) return;
-    const miss = !x.itemNumber ? 'Old Item #' : !x.newItemNumber ? 'New Item #' : !x.room ? 'Room Name' : '';
+    const x = { itemNumber:g('item'), description:g('desc'), manufacturer:g('mfr'), newItemNumber:g('nw'), newDescription:g('nwDesc'), room:g('room'), userName:g('user') };
+    if(!x.itemNumber && !x.room && !x.newItemNumber) return;
+    const miss = !x.itemNumber ? (conv ? 'Old Item #' : 'Item') : (conv && !x.newItemNumber) ? 'New Item #' : !x.room ? 'Room Name' : '';
     if(miss){ out.problems.push('Row ' + (i + 2) + ' is missing the ' + miss + '.'); return; }
+    if(x.userName && !matchUser(x.userName)){ unknown.add(x.userName); x.userName = ''; }
     const key = x.itemNumber + '|' + x.room.toLowerCase();
     if(seen.has(key)){ out.problems.push('Row ' + (i + 2) + ': ' + x.itemNumber + ' is listed twice for ' + x.room + ' (kept once).'); return; }
     seen.add(key); out.items.push(x);
   });
+  unknown.forEach(n => out.problems.push('“' + n + '” is not an active operator at this hospital, so that work is left unassigned.'));
   if(!out.items.length) out.problems.push('No usable rows were found.');
   if(out.items.length > 5000) out.problems.push('A list can hold up to 5,000 rows. This one has ' + out.items.length + '.');
   return out;
 }
-function conversionTemplateCsv(){ return csvText([['Old Item #', 'Old Description', 'New Item #', 'New Description', 'Room Name'], ['100234', 'Bone screw 3.5mm (box of 10)', '100235', 'Bone screw 3.5mm (box of 20)', 'OR 1'], ['100234', 'Bone screw 3.5mm (box of 10)', '100235', 'Bone screw 3.5mm (box of 20)', 'OR 2']]); }
-function readWorkRows(grid){
-  const out = { items:[], problems:[] };
-  if(!grid.length){ out.problems.push('The file is empty.'); return out; }
-  const norm = s => String(s == null ? '' : s).toLowerCase().replace(/[^a-z0-9]/g, '');
-  const head = grid[0].map(norm), find = (...names) => head.findIndex(h => names.some(n => h === n || h.startsWith(n)));
-  const ci = { item:find('item', 'itemnumber', 'itemno', 'sku'), desc:find('description', 'desc'), mfr:find('manufacturer', 'mfr', 'vendor'), room:find('roomname', 'room', 'location') };
-  if(ci.item < 0) out.problems.push('No “Item #” column found in the first row.');
-  if(ci.room < 0) out.problems.push('No “Room Name” column found in the first row.');
-  if(out.problems.length) return out;
-  const seen = new Set();
-  grid.slice(1).forEach((r, i) => {
-    const g = k => ci[k] >= 0 ? String(r[ci[k]] == null ? '' : r[ci[k]]).trim() : '';
-    const x = { itemNumber:g('item'), description:g('desc'), manufacturer:g('mfr'), room:g('room') };
-    if(!x.itemNumber && !x.room && !x.description) return;
-    if(!x.itemNumber || !x.room){ out.problems.push('Row ' + (i + 2) + ' is missing the ' + (!x.itemNumber ? 'Item #' : 'Room Name') + '.'); return; }
-    const key = x.itemNumber + '|' + x.room.toLowerCase();
-    if(seen.has(key)){ out.problems.push('Row ' + (i + 2) + ': ' + x.itemNumber + ' is listed twice for ' + x.room + ' (kept once).'); return; }
-    seen.add(key); out.items.push(x);
-  });
-  if(!out.items.length) out.problems.push('No usable rows were found.');
-  if(out.items.length > 5000) out.problems.push('A list can hold up to 5,000 rows. This one has ' + out.items.length + '.');
-  return out;
-}
-function workTemplateCsv(){ return csvText([['Item #', 'Description', 'Manufacturer Name', 'Room Name'], ['100234', 'Bone screw 3.5mm', 'Acme Ortho', 'OR 1'], ['100234', 'Bone screw 3.5mm', 'Acme Ortho', 'OR 2'], ['100877', 'Suture 2-0', 'Medline', 'Core · OR Hallway']]); }
+function readWorkRows(grid){ return parseWorkGrid(grid, 'recall'); }
+function readConversionRows(grid){ return parseWorkGrid(grid, 'conversion'); }
+function workTemplateCsv(){ return csvText([['Item', 'Room Name', 'User Name'], ['100234', 'OR 1', 'J. Alvarez'], ['100234', 'OR 2', 'M. Chen'], ['100877', 'Core · OR Hallway', 'J. Alvarez']]); }
+function conversionTemplateCsv(){ return csvText([['Old Item #', 'New Item #', 'Room Name', 'User Name'], ['100234', '100235', 'OR 1', 'J. Alvarez'], ['100234', '100235', 'OR 2', 'M. Chen']]); }
 /* One line per bin (or one line for an item with no bin), with who did it and when. */
 function workResultsCsv(list){
   if(list.kind === 'conversion') return conversionResultsCsv(list);
@@ -756,14 +745,14 @@ function listsView(){
       <div style="font-weight:600; margin-bottom:2px;">New work list</div>
       <label class="f" style="margin-top:6px;">Type of work</label><select id="up_kind"><option value="recall">Recall (find the item, scan bins, count)</option><option value="conversion" ${conv ? 'selected' : ''}>Item conversion (replace the old item with the new one)</option></select>
       <div style="margin-top:10px; padding:10px 12px; border:1px dashed var(--line); border-radius:10px;">
-        <div class="mini"><b>Step 1.</b> Download the sample file and fill it in. It has these columns: ${conv ? '<b>Old Item #, Old Description, New Item #, New Description, Room Name</b>' : '<b>Item #, Description, Manufacturer Name, Room Name</b>'}. Replace the example rows with yours (one line per item per room).</div>
+        <div class="mini"><b>Step 1.</b> Download the sample file and fill it in. It has these columns: ${conv ? '<b>Old Item #, New Item #, Room Name, User Name</b>' : '<b>Item, Room Name, User Name</b>'}. Replace the example rows with yours (one line per item per room). The user named on a line gets that work when they sign in; leave User Name empty to assign it later.</div>
         <button class="btn sm" style="margin-top:8px;" data-do="dlTemplate">⬇ Download sample CSV</button>
       </div>
       <div class="mini" style="margin-top:10px;"><b>Step 2.</b> Upload the finished file (.csv or .xlsx) below.</div>
       <label class="f">Title</label><input type="text" id="up_title" value="${esc(up ? up.title : '')}" placeholder="${conv ? 'e.g. Bone screw box of 20 conversion' : 'e.g. Bone screw recall'}">
       <label class="f">${conv ? 'Reference (optional)' : 'Recall reference (optional)'}</label><input type="text" id="up_ref" value="${esc(up ? up.ref : '')}" placeholder="e.g. FDA Z-1234-2026">
       <label class="f">Spreadsheet</label><input type="file" id="up_file" accept=".csv,.xlsx,.xls,text/csv">
-      ${up && up.file ? `<div class="mini" style="margin-top:8px;"><b>${esc(up.file)}</b>: ${up.items.length} line${up.items.length === 1 ? '' : 's'} in ${new Set(up.items.map(i => i.room.toLowerCase())).size} room(s)</div>` : ''}
+      ${up && up.file ? `<div class="mini" style="margin-top:8px;"><b>${esc(up.file)}</b>: ${up.items.length} line${up.items.length === 1 ? '' : 's'} in ${new Set(up.items.map(i => i.room.toLowerCase())).size} room(s), ${up.items.filter(i => i.userName).length} already assigned to a user</div>` : ''}
       ${up && up.problems.length ? `<div class="err" style="margin-top:8px;">${up.problems.slice(0, 6).map(esc).join('<br>')}${up.problems.length > 6 ? '<br>and ' + (up.problems.length - 6) + ' more.' : ''}</div>` : ''}
       <button class="primary-btn" style="margin-top:12px;" data-do="createList" ${WL.busy || !up || !up.items.length ? 'disabled' : ''}>${WL.busy ? 'Uploading…' : 'Create work list'}</button>
     </div>`;
