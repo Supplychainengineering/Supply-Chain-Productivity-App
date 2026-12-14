@@ -417,7 +417,9 @@ function createHandler(query){
     if(!items.length) throw bad('The work list has no rows.');
     if(items.length > 5000) throw bad('A work list can hold up to 5,000 rows.');
     const kind = d.kind === 'conversion' ? 'conversion' : 'recall';
-    const rows = items.map((x, i) => ({ no:i + 1, item:clean(x.itemNumber), desc:clean(x.description), mfr:clean(x.manufacturer), room:clean(x.room), nitem:clean(x.newItemNumber), ndesc:clean(x.newDescription) }));
+    const opRows = (await query(`select u.user_id, lower(u.username) as un, lower(u.full_name) as fn from scp.users u join scp.roles r on r.role_id = u.role_id where r.code = 'operator' and u.status = 'active' and ` + MEMBER('u'), [f.facility_id])).rows;
+    const opId = nm => { nm = String(nm || '').trim().toLowerCase(); if(!nm) return null; const o = opRows.find(x => x.un === nm || x.fn === nm); return o ? o.user_id : null; };
+    const rows = items.map((x, i) => ({ uid:opId(x.userName), no:i + 1, item:clean(x.itemNumber), desc:clean(x.description), mfr:clean(x.manufacturer), room:clean(x.room), nitem:clean(x.newItemNumber), ndesc:clean(x.newDescription) }));
     if(kind === 'conversion'){ const k = rows.findIndex(x => !x.nitem); if(k >= 0) throw bad('Row ' + (k + 1) + ' needs the new item number.'); }
     const badRow = rows.findIndex(x => !x.item || !x.room);
     if(badRow >= 0) throw bad('Row ' + (badRow + 1) + ' needs an item number and a room.');
@@ -425,9 +427,9 @@ function createHandler(query){
     try{
       for(let i = 0; i < rows.length; i += 250){
         const part = rows.slice(i, i + 250), params = [id], vals = [];
-        part.forEach(x => { const b = params.length; params.push(x.no, x.item.slice(0, 60), x.desc ? x.desc.slice(0, 300) : null, x.mfr ? x.mfr.slice(0, 120) : null, x.room.slice(0, 120), x.nitem ? x.nitem.slice(0, 60) : null, x.ndesc ? x.ndesc.slice(0, 300) : null);
-          vals.push(`($1::uuid,$${b+1},$${b+2},$${b+3},$${b+4},$${b+5},$${b+6},$${b+7})`); });
-        await query(`insert into scp.work_items (list_id, line_no, item_number, description, manufacturer, room, new_item_number, new_description) values ${vals.join(',')}`, params);
+        part.forEach(x => { const b = params.length; params.push(x.no, x.item.slice(0, 60), x.desc ? x.desc.slice(0, 300) : null, x.mfr ? x.mfr.slice(0, 120) : null, x.room.slice(0, 120), x.nitem ? x.nitem.slice(0, 60) : null, x.ndesc ? x.ndesc.slice(0, 300) : null, x.uid);
+          vals.push(`($1::uuid,$${b+1},$${b+2},$${b+3},$${b+4},$${b+5},$${b+6},$${b+7},$${b+8}::uuid)`); });
+        await query(`insert into scp.work_items (list_id, line_no, item_number, description, manufacturer, room, new_item_number, new_description, assigned_to) values ${vals.join(',')}`, params);
       }
     }catch(e){ await query('delete from scp.work_lists where list_id = $1', [id]); throw e; }
   }
