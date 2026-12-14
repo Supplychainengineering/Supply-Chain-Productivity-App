@@ -222,7 +222,6 @@ function assignView(){
 }
 
 /* ---------- recall work lists ---------- */
-function listById(id){ return S.worklists.find(l => l.id === id); }
 function myRooms(){      // the rooms assigned to me on open lists
   const m = new Map();
   S.workitems.filter(i => i.assignedTo === ME.id).forEach(i => {
@@ -318,84 +317,6 @@ function finishRoom(){
   flash(rm.room + ' is finished. Nice work.'); st.rm = null; st.screen = 'recalls'; render();
 }
 
-/* supervisor side */
-function listsView(){
-  if(!API) return '<div class="screen"><div class="panel"><b>Recall lists need the shared database.</b><div class="mini" style="margin-top:4px;">They are available once the app is connected to Neon.</div></div></div>';
-  if(st.listId && listById(st.listId)) return listDetailView(listById(st.listId));
-  const up = st.up, conv = !!up && up.kind === 'conversion';
-  const upload = `<div class="panel">
-      <div style="font-weight:600; margin-bottom:2px;">New work list</div>
-      <label class="f" style="margin-top:6px;">Type of work</label><select id="up_kind"><option value="recall">Recall (find the item, scan bins, count)</option><option value="conversion" ${conv ? 'selected' : ''}>Item conversion (replace the old item with the new one)</option></select>
-      <div class="mini" style="margin-top:8px;">Upload a spreadsheet (.xlsx or .csv) with the columns ${conv ? '<b>Old Item #, Old Description, New Item #, New Description, Room Name</b>' : '<b>Item #, Description, Manufacturer Name, Room Name</b>'}. <a data-do="dlTemplate">Download a template</a></div>
-      <label class="f">Title</label><input type="text" id="up_title" value="${esc(up ? up.title : '')}" placeholder="${conv ? 'e.g. Bone screw box of 20 conversion' : 'e.g. Bone screw recall'}">
-      <label class="f">${conv ? 'Reference (optional)' : 'Recall reference (optional)'}</label><input type="text" id="up_ref" value="${esc(up ? up.ref : '')}" placeholder="e.g. FDA Z-1234-2026">
-      <label class="f">Spreadsheet</label><input type="file" id="up_file" accept=".csv,.xlsx,.xls,text/csv">
-      ${up && up.file ? `<div class="mini" style="margin-top:8px;"><b>${esc(up.file)}</b>: ${up.items.length} line${up.items.length === 1 ? '' : 's'} in ${new Set(up.items.map(i => i.room.toLowerCase())).size} room(s)</div>` : ''}
-      ${up && up.problems.length ? `<div class="err" style="margin-top:8px;">${up.problems.slice(0, 6).map(esc).join('<br>')}${up.problems.length > 6 ? '<br>and ' + (up.problems.length - 6) + ' more.' : ''}</div>` : ''}
-      <button class="primary-btn" style="margin-top:12px;" data-do="createList" ${st.busy || !up || !up.items.length ? 'disabled' : ''}>${st.busy ? 'Uploading…' : 'Create work list'}</button>
-    </div>`;
-  const lists = S.worklists;
-  return `<div class="screen"><div class="section-title" style="margin-bottom:12px;">Recalls${roleTag(ME)}</div>${flashHtml()}${upload}
-    <div class="sec-title">Work lists <span class="chip">${lists.length}</span></div>
-    ${lists.length ? lists.map(l => `<div class="panel" style="padding:12px 14px;" data-do="openList" data-id="${l.id}">
-      <div class="row"><div class="grow"><div style="font-weight:600;">${l.kind === 'conversion' ? '🔄 ' : '🚨 '}${esc(l.title)}</div><div class="mini">${l.kind === 'conversion' ? 'Item conversion · ' : 'Recall · '}${l.reference ? esc(l.reference) + ' · ' : ''}${fmtDateTime(l.createdAt)}</div></div>
-      ${l.status === 'closed' ? '<span class="chip">Closed</span>' : l.done === l.total ? '<span class="chip ok">Complete</span>' : '<span class="chip prog">Open</span>'}<span class="chev">›</span></div>
-      <div style="height:6px; background:var(--line); border-radius:4px; margin-top:8px; overflow:hidden;"><div style="height:100%; width:${l.total ? Math.round(l.done * 100 / l.total) : 0}%; background:var(--good);"></div></div>
-      <div class="mini" style="margin-top:4px;">${l.done} of ${l.total} items checked</div></div>`).join('') : '<div class="empty-log" style="padding:14px 0;">No lists yet. Upload your first one above.</div>'}</div>`;
-}
-function listDetailView(l){
-  const items = S.workitems.filter(i => i.listId === l.id), rooms = new Map();
-  items.forEach(i => { const k = i.room; if(!rooms.has(k)) rooms.set(k, { room:k, items:[], who:new Set() }); const r = rooms.get(k); r.items.push(i); r.who.add(i.assignedTo || ''); });
-  const ops = operators(), closed = l.status === 'closed';
-  const opts = sel => `<option value="" ${sel === '' ? 'selected' : ''}>Unassigned</option>` + ops.map(o => `<option value="${o.id}" ${sel === o.id ? 'selected' : ''}>${esc(o.name)}</option>`).join('');
-  const done = items.filter(i => i.status !== 'open').length;
-  const roomRow = r => {
-    const d = r.items.filter(i => i.status !== 'open').length, mixed = r.who.size > 1, one = mixed ? null : [...r.who][0];
-    const open = st.openRoom === r.room;
-    return `<div class="panel" style="padding:12px 14px;">
-      <div class="row"><div class="grow" data-do="toggleRoom" data-room="${esc(r.room)}"><div style="font-weight:600;">🚪 ${esc(r.room)} <span class="mini">${open ? '▾' : '▸'}</span></div>
-        <div class="mini">${d} of ${r.items.length} checked</div></div>
-        ${d === r.items.length ? '<span class="chip ok">Done</span>' : ''}</div>
-      <select data-wl="room" data-room="${esc(r.room)}" ${closed || d === r.items.length ? 'disabled' : ''} style="margin-top:8px;">${mixed ? '<option value="__mixed" selected>Several people</option>' : ''}${opts(one)}</select>
-      ${open ? r.items.map(i => `<div style="border-top:1px solid var(--line); margin-top:8px; padding-top:8px;" class="mini"><b>${esc(i.itemNumber)}</b> ${esc(i.description)}<br>
-        ${l.kind === 'conversion' ? '→ <b>' + esc(i.newItem) + '</b> · ' : ''}${i.status === 'open' ? 'Not checked yet' : i.status === 'not_found' ? (l.kind === 'conversion' ? 'None found' : 'Not found') : l.kind === 'conversion' ? 'Replaced ' + esc(i.qty) + ' ' + esc(i.uom) : i.bins.map(b => 'Bin ' + esc(b.bin) + ' × ' + esc(b.qty)).join(' · ')}${i.doneBy ? ' · ' + esc(i.doneBy) + ' · ' + fmtDateTime(i.doneAt) : ''}
-        ${i.status !== 'open' && !closed ? ` <a data-do="reopenItem" data-id="${i.id}">Re-open</a>` : ''}</div>`).join('') : ''}
-    </div>`;
-  };
-  return `<div class="screen">
-    <div class="task-header"><button class="back-btn" data-do="closeListView">←</button><div><div class="task-title">${esc(l.title)}</div><div class="task-sub">${l.reference ? esc(l.reference) + ' · ' : ''}${done} of ${items.length} items checked</div></div></div>
-    ${flashHtml()}
-    <div class="btn-row" style="margin-bottom:12px;"><button class="btn sm" data-do="exportList">⬇ Results (CSV)</button>
-      <button class="btn sm" data-do="toggleListStatus">${closed ? 'Re-open list' : 'Close list'}</button>
-      ${done === 0 ? '<button class="btn sm danger" data-do="deleteList">Delete</button>' : ''}</div>
-    ${closed ? '' : `<div class="panel"><label class="f" style="margin-top:0;">Give every unfinished room to</label><select data-wl="all">${opts('')}</select></div>`}
-    <div class="sec-title">Rooms <span class="chip">${rooms.size}</span></div>
-    ${[...rooms.values()].map(roomRow).join('')}
-  </div>`;
-}
-async function listAssign(listId, rooms, userId){
-  try{
-    await apiCall({ op:'assignWork', data:{ by:ME.id, listId, rooms, userId:userId || null } });
-    S.workitems.forEach(i => { if(i.listId === listId && i.status === 'open' && (!rooms || rooms.includes(i.room))) i.assignedTo = userId || ''; });
-    const u = userById(userId); flash(userId ? 'Assigned to ' + (u ? u.name : 'operator') + '.' : 'Unassigned.');
-  }catch(e){ flash(e.message || String(e), true); }
-  render();
-}
-async function readUpload(file){
-  const up = st.up = { kind:(st.up && st.up.kind) || 'recall', title:(el('up_title') || {}).value || '', ref:(el('up_ref') || {}).value || '', file:file.name, items:[], problems:[] };
-  try{
-    let grid;
-    if(/\.xlsx?$/i.test(file.name)){
-      if(!window.XLSX) throw new Error('The Excel reader could not load. Save the sheet as CSV and try again.');
-      const wb = XLSX.read(await file.arrayBuffer(), { type:'array' });
-      grid = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header:1, raw:false, defval:'' });
-    } else grid = csvParse(await file.text());
-    const r = up.kind === 'conversion' ? readConversionRows(grid) : readWorkRows(grid); up.items = r.items; up.problems = r.problems;
-    if(!up.title) up.title = file.name.replace(/\.[^.]+$/, '');
-  }catch(e){ up.problems = ['Could not read that file: ' + (e.message || e)]; }
-  render();
-}
-
 /* ---------- render ---------- */
 let booted = false, lastScreen = null;
 function render(){
@@ -430,7 +351,7 @@ function render(){
 }
 
 /* ---------- actions ---------- */
-const A = {
+const A = Object.assign({},  WLA, {
   toggleDemo(){ st.showDemo = !st.showDemo; render(); },
   async login(){
     const name = el('loginName').value, pin = el('loginPin').value;
@@ -480,38 +401,6 @@ const A = {
     const rm = st.rm; if(st.busy) return;
     const it = roomItems().find(i => i.id === rm.cur); if(it) await rmSaveResult(it, { status:'not_found' });
   },
-  dlTemplate(){ const c = st.up && st.up.kind === 'conversion'; downloadText(c ? 'Item conversion template.csv' : 'Recall list template.csv', c ? conversionTemplateCsv() : workTemplateCsv()); },
-  async createList(){
-    const up = st.up; if(!up || !up.items.length || st.busy) return;
-    if(!up.title.trim()){ up.problems = ['Give the list a title first.']; render(); return; }
-    st.busy = true; render();
-    try{
-      const id = newId('wl');
-      await apiCall({ op:'put', table:'worklists', id, data:{ title:up.title.trim(), reference:up.ref.trim(), kind:up.kind, createdBy:ME.id, items:up.items } });
-      applySnap(await fetchAll()); st.up = null; st.listId = id; st.openRoom = null;
-      flash('List created with ' + up.items.length + ' lines. Now assign the rooms.');
-    }catch(e){ up.problems = ['Could not create the list: ' + (e.message || e)]; }
-    st.busy = false; render();
-  },
-  openList(d){ st.listId = d.id; st.openRoom = null; render(); },
-  closeListView(){ st.listId = null; render(); },
-  toggleRoom(d){ st.openRoom = st.openRoom === d.room ? null : d.room; render(); },
-  exportList(){ const l = listById(st.listId); if(l) downloadText((l.title.replace(/[^A-Za-z0-9 _-]/g, '') || 'Recall') + ' results.csv', workResultsCsv(l)); },
-  async toggleListStatus(){
-    const l = listById(st.listId); if(!l) return; const next = l.status === 'closed' ? 'open' : 'closed';
-    try{ await apiCall({ op:'put', table:'worklists', id:l.id, data:{ createdBy:ME.id, status:next } }); l.status = next; flash(next === 'closed' ? 'List closed.' : 'List re-opened.'); }catch(e){ flash(e.message || String(e), true); }
-    render();
-  },
-  async deleteList(){
-    const l = listById(st.listId); if(!l || !confirm('Delete “' + l.title + '”?')) return;
-    try{ await apiCall({ op:'del', table:'worklists', id:l.id }); S.worklists = S.worklists.filter(x => x.id !== l.id); S.workitems = S.workitems.filter(x => x.listId !== l.id); st.listId = null; flash('List deleted.'); }catch(e){ flash(e.message || String(e), true); }
-    render();
-  },
-  async reopenItem(d){
-    try{ await apiCall({ op:'put', table:'workitems', id:d.id, data:{ reopen:true, userId:ME.id } });
-      const i = S.workitems.find(x => x.id === d.id); if(i){ i.status = 'open'; i.bins = []; i.doneBy = ''; i.doneAt = 0; i.note = ''; } }catch(e){ flash(e.message || String(e), true); }
-    render();
-  },
   startAssigned(d){ const as = S.assignments.find(x => x.id === d.id); const a = as && actById(as.activityId); if(a) startActivity(a, as.id); },
   back(){ goHome(); }, done(){ goHome(); },
   assign(){
@@ -526,7 +415,7 @@ const A = {
     if(!confirm('Cancel this assignment for ' + as.operatorName + '?')) return;
     del('assignments', d.id); render();
   },
-};
+});
 
 function rmTakeBin(){     // moves the bin and quantity in the boxes into the item's list
   const rm = st.rm, qty = Number(rm.qty);
@@ -547,18 +436,14 @@ rootEl.addEventListener('change', e => {
   const t = e.target;
   if(t.id === 'fl_photo') flowOnFile(st.run, t, flowCtx);
   else if(t.id === 'rm_uom' && st.rm) st.rm.uom = t.value;
-  else if(t.id === 'up_kind'){ st.up = st.up || { title:'', ref:'', file:'', items:[], problems:[] }; st.up.kind = t.value; st.up.items = []; st.up.file = ''; st.up.problems = []; render(); }
-  else if(t.id === 'up_file' && t.files && t.files[0]) readUpload(t.files[0]);
-  else if(t.dataset && t.dataset.wl === 'room' && t.value !== '__mixed') listAssign(st.listId, [t.dataset.room], t.value);
-  else if(t.dataset && t.dataset.wl === 'all') listAssign(st.listId, null, t.value);
+  else wlChange(e);
 });
 rootEl.addEventListener('input', e => {
   const id = e.target.id;
   if(id === 'loginName') st.loginName = e.target.value;
   else if(id === 'rm_bin' && st.rm) st.rm.bin = e.target.value;
   else if(id === 'rm_qty' && st.rm) st.rm.qty = e.target.value;
-  else if(id === 'up_kind' && st.up) st.up.kind = e.target.value;
-  else if((id === 'up_title' || id === 'up_ref') && st.up) st[id === 'up_title' ? 'up' : 'up'][id === 'up_title' ? 'title' : 'ref'] = e.target.value;
+  else wlInput(e);
 });
 rootEl.addEventListener('keydown', e => { if(e.key === 'Enter' && (e.target.id === 'loginPin' || e.target.id === 'loginName')) A.login(); });
 

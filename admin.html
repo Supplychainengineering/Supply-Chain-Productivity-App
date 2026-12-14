@@ -11,6 +11,7 @@
 <body class="admin">
 <div id="root"></div>
 <script src="vendor/qrcode.js"></script>
+<script src="vendor/xlsx.mini.min.js"></script>
 <script src="config.js"></script>
 <script src="shared.js"></script>
 <script>
@@ -436,7 +437,7 @@ function render(){
   let html;
   if(!ME){ html = loginView(); }
   else {
-    html = topbar() + (st.screen === 'overview' ? dashboardView(false) : configView()) + bottomNav() + actModal() + userModal();
+    html = topbar() + (st.screen === 'overview' ? (WL.listId && listById(WL.listId) ? listsView() : dashboardView(false) + listsView()) : configView()) + bottomNav() + actModal() + userModal();
   }
   const sy = [...root.querySelectorAll('.modal-sheet')].map(x => x.scrollTop);
   root.innerHTML = syncBanner() + html;
@@ -447,7 +448,7 @@ function render(){
 }
 
 /* ---------- actions ---------- */
-const A = {
+const A = Object.assign({}, WLA, {
   async login(){
     const name = el('loginName').value, pin = el('loginPin').value;
     st.loginName = name; st.busy = true; st.loginError = ''; render();
@@ -713,7 +714,7 @@ const A = {
     document.body.appendChild(a); a.click(); a.remove();
     audit('Exported CSV', S.logs.length + ' records'); render();
   },
-};
+});
 
 const rootEl = el('root');
 rootEl.addEventListener('click', e => {
@@ -745,6 +746,7 @@ function onField(e){
   }
 }
 rootEl.addEventListener('change', e => {
+  if(wlChange(e)) return;
   onField(e);
   if(e.target.id === 'fl_photo'){ flowOnFile(st.preview, e.target, prevCtx); return; }
   const t = e.target.closest('[data-change]'); if(!t) return;
@@ -760,7 +762,7 @@ rootEl.addEventListener('change', e => {
     S.config.settings.minPin = parseInt(t.value, 10); saveConfig(); audit('Changed minimum PIN length', t.value + ' digits'); flash('Minimum PIN length saved.'); render();
   }
 });
-rootEl.addEventListener('input', e => { if(e.target.id === 'loginName') st.loginName = e.target.value; onField(e); });
+rootEl.addEventListener('input', e => { if(wlInput(e)) return; if(e.target.id === 'loginName') st.loginName = e.target.value; onField(e); });
 rootEl.addEventListener('keydown', e => { if(e.key === 'Enter' && (e.target.id === 'loginPin' || e.target.id === 'loginName')) A.login(); });
 
 (async function start(){
