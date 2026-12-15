@@ -457,11 +457,11 @@ function createHandler(query){
     const r = await query(`select i.item_id, i.list_id, i.line_no, i.item_number, i.description, i.manufacturer, i.room, i.assigned_to, i.status, i.note, i.new_item_number, i.new_description, i.replaced_qty::float8 as replaced_qty, i.uom_code,
         (select username from scp.users where user_id = i.completed_by) as done_by, (extract(epoch from i.completed_at) * 1000) as done_ms
       ${base} order by l.created_at desc, i.line_no limit 8000`, args);
-    const bins = r.rows.length ? (await query(`select b.item_id, b.bin_code, b.quantity::float8 as qty from scp.work_item_bins b
+    const bins = r.rows.length ? (await query(`select b.item_id, b.bin_code, b.item_code, to_char(b.expiry_date, 'YYYY-MM-DD') as expiry, b.quantity::float8 as qty from scp.work_item_bins b
       where b.item_id in (select i.item_id ${base}) order by b.bin_id`, args)).rows : [];
     return r.rows.map(x => ({ id:x.item_id, listId:x.list_id, no:x.line_no, itemNumber:x.item_number, description:x.description || '', manufacturer:x.manufacturer || '', room:x.room,
       assignedTo:x.assigned_to || '', status:x.status, note:x.note || '', newItem:x.new_item_number || '', newDescription:x.new_description || '', qty:x.replaced_qty, uom:x.uom_code || '', doneBy:x.done_by || '', doneAt:x.done_ms ? Math.round(Number(x.done_ms)) : 0,
-      bins:bins.filter(b => b.item_id === x.item_id).map(b => ({ bin:b.bin_code, qty:b.qty })) }));
+      bins:bins.filter(b => b.item_id === x.item_id).map(b => ({ bin:b.bin_code, qty:b.qty, item:b.item_code || '', expiry:b.expiry || '' })) }));
   }
   async function workListsPut(f, id, d){
     if(!isUuid(id)) throw bad('Bad list id.');
@@ -477,10 +477,10 @@ function createHandler(query){
     const items = Array.isArray(d.items) ? d.items : [];
     if(!items.length) throw bad('The work list has no rows.');
     if(items.length > 5000) throw bad('A work list can hold up to 5,000 rows.');
-    const kind = d.kind === 'conversion' ? 'conversion' : 'recall';
+    const kind = d.kind === 'conversion' ? 'conversion' : d.kind === 'expiry' ? 'expiry' : 'recall';
     const opRows = (await query(`select u.user_id, lower(u.username) as un, lower(u.full_name) as fn from scp.users u join scp.roles r on r.role_id = u.role_id where r.code = 'operator' and u.status = 'active' and ` + MEMBER('u'), [f.facility_id])).rows;
     const opId = nm => { nm = String(nm || '').trim().toLowerCase(); if(!nm) return null; const o = opRows.find(x => x.un === nm || x.fn === nm); return o ? o.user_id : null; };
-    const rows = items.map((x, i) => ({ uid:opId(x.userName), no:i + 1, item:clean(x.itemNumber), desc:clean(x.description), mfr:clean(x.manufacturer), room:clean(x.room), nitem:clean(x.newItemNumber), ndesc:clean(x.newDescription) }));
+    const rows = items.map((x, i) => ({ uid:opId(x.userName), no:i + 1, item:kind === 'expiry' ? 'Expiry check' : clean(x.itemNumber), desc:clean(x.description), mfr:clean(x.manufacturer), room:clean(x.room), nitem:clean(x.newItemNumber), ndesc:clean(x.newDescription) }));
     if(kind === 'conversion'){ const k = rows.findIndex(x => !x.nitem); if(k >= 0) throw bad('Row ' + (k + 1) + ' needs the new item number.'); }
     const badRow = rows.findIndex(x => !x.item || !x.room);
     if(badRow >= 0) throw bad('Row ' + (badRow + 1) + ' needs an item number and a room.');
@@ -513,6 +513,16 @@ function createHandler(query){
       }
       await query('update scp.work_items set status = $2, note = $3, replaced_qty = $4, uom_code = $5, completed_by = $6, completed_at = now() where item_id = $1',
         [id, status, clean(r.note) ? String(r.note).trim().slice(0, 300) : null, status === 'found' ? qty : 0, uom || null, u.rows[0].user_id]);
+      return;
+    }
+    if(it.rows[0].kind === 'expiry'){               // room check: either nothing expired, or the expired items that were pulled
+      const ex = status === 'found' ? (Array.isArray(r.expired) ? r.expired : []).map(e => ({ item:clean(e.item), qty:Number(e.qty), expiry:clean(e.expiry) })) : [];
+      if(status === 'found' && !ex.length) throw bad('Add at least one expired item, or choose “No expired items”.');
+      if(ex.some(e => !e.item || !isFinite(e.qty) || e.qty <= 0)) throw bad('Each expired item needs an item number and a quantity above 0.');
+      if(ex.some(e => e.expiry && !/^\d{4}-\d{2}-\d{2}$/.test(e.expiry))) throw bad('Use a valid expiry date.');
+      await query('delete from scp.work_item_bins where item_id = $1', [id]);
+      for(const e of ex) await query("insert into scp.work_item_bins (item_id, bin_code, item_code, quantity, expiry_date) values ($1,'(expired)',$2,$3,$4)", [id, e.item.slice(0, 60), e.qty, e.expiry || null]);
+      await query('update scp.work_items set status = $2, note = $3, completed_by = $4, completed_at = now() where item_id = $1', [id, status, clean(r.note) ? String(r.note).trim().slice(0, 300) : null, u.rows[0].user_id]);
       return;
     }
     const bins = status === 'found' ? (Array.isArray(r.bins) ? r.bins : []).map(b => ({ bin:clean(b.bin), qty:Number(b.qty) })) : [];
