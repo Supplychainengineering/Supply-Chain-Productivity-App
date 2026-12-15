@@ -102,7 +102,7 @@ function bottomNav(){
 }
 function recallCard(){
   const all = API ? myRooms() : [], n = all.filter(r => r.open > 0).length, d = all.length - n;
-  return all.length ? `<div class="assign-card" style="--accent:var(--recalls)" data-do="openRecalls"><span class="icon">🚨</span><div class="grow"><div class="name">Recalls and item conversion</div><div class="mini">${n ? n + ' open work available' : 'No open work'} · ${d} completed</div></div><span class="chev">›</span></div>` : '';
+  return all.length ? `<div class="assign-card" style="--accent:var(--recalls)" data-do="openRecalls"><span class="icon">🚨</span><div class="grow"><div class="name">Room work</div><div class="mini">${n ? n + ' open work available' : 'No open work'} · ${d} completed</div></div><span class="chev">›</span></div>` : '';
 }
 function deptView(){
   return `<div class="screen">
@@ -232,13 +232,14 @@ function myRooms(){      // the rooms assigned to me on open lists
   });
   return [...m.values()];
 }
+const KIND_ACT = { recall:'recalls', conversion:'conversion', expiry:'expiry' };
 function recallsView(){
-  const kf = st.kindFilter, KL = { recall:'Recalls', conversion:'Item conversion' };
+  const kf = st.kindFilter, KL = { recall:'Recalls', conversion:'Item conversion', expiry:'Expiry check' };
   const rooms = myRooms().filter(r => !kf || r.kind === kf), todo = rooms.filter(r => r.open > 0), done = rooms.filter(r => r.open === 0);
-  const title = kf === 'conversion' ? '🔄 Item conversion' : kf === 'recall' ? '🚨 Recalls' : '🚪 Recalls and item conversion';
+  const title = kf === 'expiry' ? '⏳ Expiry check' : kf === 'conversion' ? '🔄 Item conversion' : kf === 'recall' ? '🚨 Recalls' : '🚪 Recalls, conversions and expiry checks';
   const card = r => `<div class="assign-card" style="--accent:var(--recalls)" data-do="openRoom" data-list="${r.listId}" data-room="${esc(r.room)}">
-      <span class="icon">${r.kind === 'conversion' ? '🔄' : '🚪'}</span><div class="grow"><div class="name">${esc(r.room)}</div>
-      <div class="mini">${kf ? '' : (KL[r.kind] || '') + ' · '}${esc(r.title)}${r.reference ? ' · ' + esc(r.reference) : ''} · ${r.total} item${r.total === 1 ? '' : 's'}</div></div><span class="chev">›</span></div>`;
+      <span class="icon">${r.kind === 'expiry' ? '⏳' : r.kind === 'conversion' ? '🔄' : '🚪'}</span><div class="grow"><div class="name">${esc(r.room)}</div>
+      <div class="mini">${kf ? '' : (KL[r.kind] || '') + ' · '}${esc(r.title)}${r.reference ? ' · ' + esc(r.reference) : ''}${r.kind === 'expiry' ? '' : ' · ' + r.total + ' item' + (r.total === 1 ? '' : 's')}</div></div><span class="chev">›</span></div>`;
   let body;
   if(!st.roomList){      // first the totals, then tap in to see the rooms
     body = `<div class="panel" style="text-align:center; padding:20px 16px;">
@@ -256,7 +257,7 @@ function recallsView(){
   return `<div class="screen">
     <div class="task-header"><button class="back-btn" data-do="back">←</button><div><div class="task-title">${title}</div><div class="task-sub">${esc(ME.name)}</div></div></div>
     ${flashHtml()}${body}
-    ${kf && !st.roomList && getActivities().some(a => a.id === (kf === 'conversion' ? 'conversion' : 'recalls')) ? `<div class="mini" style="margin-top:14px;"><a data-do="oneOffRecall">${kf === 'conversion' ? 'Convert a single item (no list)' : 'Pull a single recalled item (no list)'}</a></div>` : ''}
+    ${kf && !st.roomList && getActivities().some(a => a.id === KIND_ACT[kf]) ? `<div class="mini" style="margin-top:14px;"><a data-do="oneOffRecall">${kf === 'expiry' ? 'Check a single bin (no list)' : kf === 'conversion' ? 'Convert a single item (no list)' : 'Pull a single recalled item (no list)'}</a></div>` : ''}
   </div>`;
 }
 function roomItems(){ const rm = st.rm; return S.workitems.filter(i => i.assignedTo === ME.id && i.listId === rm.listId && sameRoom(i.room, rm.room)); }
@@ -264,9 +265,23 @@ function roomView(){
   const rm = st.rm; if(!rm) return '';
   const items = roomItems(), l = listById(rm.listId);
   let body;
-  if(!rm.scanned){
+  if(rm.scanned && l && l.kind === 'expiry'){
+    body = `<div class="panel">
+      <div style="font-weight:600;">Check ${esc(rm.room)} for expired items</div>
+      <div class="mini">Pull every expired item and add it below. If nothing is expired, tap “No expired items”.</div>
+      ${rm.exp.length ? `<div style="margin-top:10px;">${rm.exp.map((e, n) => `<div class="row" style="padding:6px 0; border-top:1px solid var(--line);"><div class="grow"><b>${esc(e.item)}</b>${e.expiry ? ' <span class="mini">exp ' + esc(e.expiry) + '</span>' : ''}</div><div>× <b>${esc(e.qty)}</b></div><button class="btn sm danger" data-do="rmDelExp" data-n="${n}">✕</button></div>`).join('')}</div>` : ''}
+      <label class="f">Expired item #</label>
+      <div class="row"><input type="text" id="rm_eitem" value="${esc(rm.eItem)}" placeholder="Scan or type the item #" style="flex:1;"><button class="btn" data-do="rmScanItem">📷 Scan</button></div>
+      <label class="f">Quantity pulled</label><input type="number" id="rm_eqty" inputmode="decimal" min="0" value="${esc(rm.eQty)}" placeholder="0">
+      <label class="f">Expiry date (optional)</label><input type="date" id="rm_edate" value="${esc(rm.eDate)}">
+      ${rm.err ? `<div class="err" style="margin-top:8px;">${esc(rm.err)}</div>` : ''}
+      <button class="btn block" style="margin-top:10px;" data-do="rmExpAdd">＋ Add another expired item</button>
+      <button class="primary-btn" style="margin-top:10px;" data-do="rmSaveExpiry" ${st.busy ? 'disabled' : ''}>${st.busy ? 'Saving…' : 'Save room'}</button>
+      <button class="btn block" style="margin-top:8px;" data-do="rmNoExpiry" ${st.busy ? 'disabled' : ''}>No expired items in this room</button>
+    </div>`;
+  } else if(!rm.scanned){
     body = `<div class="panel"><div style="font-weight:600; margin-bottom:4px;">Scan into ${esc(rm.room)}</div>
-      <div class="mini">Scan the QR code for this room to start. ${items.filter(i => i.status === 'open').length} item${items.filter(i => i.status === 'open').length === 1 ? '' : 's'} to check here.</div>
+      <div class="mini">Scan the QR code for this room to start.${l && l.kind === 'expiry' ? '' : ' ' + items.filter(i => i.status === 'open').length + ' item' + (items.filter(i => i.status === 'open').length === 1 ? '' : 's') + ' to check here.'}</div>
       ${rm.err ? `<div class="err" style="margin-top:8px;">${esc(rm.err)}</div>` : ''}
       <button class="primary-btn" style="margin-top:12px;" data-do="rmScanRoom">📷 Scan room QR</button></div>`;
   } else if(rm.cur){
@@ -316,9 +331,10 @@ function rmDraftItem(it, res){       // kept on the phone until the whole room i
 async function rmCommit(it, res){
   const rm = st.rm;
   await apiCall({ op:'put', table:'workitems', id:it.id, data:{ result:Object.assign({ userId:ME.id }, res) } });
-  it.status = res.status; it.bins = res.bins || []; it.note = res.note || ''; it.doneBy = ME.name; it.doneAt = Date.now();
+  it.status = res.status; it.bins = res.expired ? res.expired.map(e => ({ bin:'', qty:e.qty, item:e.item, expiry:e.expiry || '' })) : (res.bins || []); it.note = res.note || ''; it.doneBy = ME.name; it.doneAt = Date.now();
   if(res.qty != null){ it.qty = res.qty; it.uom = res.uom; } else if(res.status === 'not_found'){ it.qty = 0; it.uom = ''; }
-  const conv = (listById(rm.listId) || {}).kind === 'conversion';
+  const conv = (listById(rm.listId) || {}).kind === 'conversion', expK = (listById(rm.listId) || {}).kind === 'expiry';
+  if(expK){ rm.steps.push({ sid:'expiry', type:'text', label:'Expired items', value:res.status === 'found' ? it.bins.map(b => b.item + ' × ' + b.qty).join('; ') : 'None expired', secs:0, at:Date.now() }); delete rm.draft[it.id]; return; }
   rm.steps.push({ sid:'item-' + (rm.steps.length + 1), type:'text', label:'Item ' + it.itemNumber, value:res.status === 'found' ? (conv ? it.qty + ' ' + it.uom + ' → ' + it.newItem : it.bins.map(b => 'Bin ' + b.bin + ' × ' + b.qty).join('; ')) : (conv ? 'None found' : 'Not found'), secs:0, at:Date.now() });
   delete rm.draft[it.id];
 }
@@ -333,7 +349,7 @@ async function rmSaveRoom(){
   if(!rm.err) finishRoom(); else render();
 }
 function finishRoom(){
-  const rm = st.rm, a = actById((listById(rm.listId) || {}).kind === 'conversion' ? 'conversion' : 'recalls'), now = Date.now();
+  const rm = st.rm, a = actById(KIND_ACT[(listById(rm.listId) || {}).kind] || 'recalls'), now = Date.now();
   if(a){
     const deptId = (st.department && inDept(a, st.department)) ? st.department : a.dept, d = deptById(deptId);
     put('logs', { id:newId('l'), employee:ME.name, userId:ME.id, department:d ? d.name : '', departmentId:deptId, activityId:a.id, activity:a.name, color:a.color,
@@ -391,10 +407,10 @@ const A = Object.assign({},  WLA, {
   nav(d){ st.screen = (d.id === 'home' && !st.department && selfStart()) ? 'dept' : d.id; render(); },
   pickDept(d){ st.department = d.id; st.screen = 'home'; render(); },
   changeDept(){ st.department = null; st.screen = 'dept'; render(); },
-  startAct(d){ const a = actById(d.id); if(!a) return; if((a.id === 'recalls' || a.id === 'conversion') && API){ st.roomList = false; st.kindFilter = a.id === 'recalls' ? 'recall' : 'conversion'; st.screen = 'recalls'; render(); return; } startActivity(a, null); },
-  oneOffRecall(){ const a = actById(st.kindFilter === 'conversion' ? 'conversion' : 'recalls'); if(a) startActivity(a, null); },
+  startAct(d){ const a = actById(d.id); if(!a) return; if((a.id === 'recalls' || a.id === 'conversion' || a.id === 'expiry') && API){ st.roomList = false; st.kindFilter = a.id === 'recalls' ? 'recall' : a.id; st.screen = 'recalls'; render(); return; } startActivity(a, null); },
+  oneOffRecall(){ const a = actById(KIND_ACT[st.kindFilter] || 'recalls'); if(a) startActivity(a, null); },
   openRecalls(){ st.roomList = false; st.kindFilter = null; st.screen = 'recalls'; render(); },
-  openRoom(d){ st.rm = { listId:d.list, room:d.room, scanned:false, cur:null, draft:{}, bins:[], bin:'', qty:'', err:'', steps:[], startedAt:Date.now() }; st.screen = 'room'; render(); },
+  openRoom(d){ st.rm = { listId:d.list, room:d.room, scanned:false, cur:null, exp:[], eItem:'', eQty:'', eDate:'', draft:{}, bins:[], bin:'', qty:'', err:'', steps:[], startedAt:Date.now() }; st.screen = 'room'; render(); },
   rmBack(){ if(st.rm && st.rm.cur){ st.rm.cur = null; st.rm.bins = []; render(); return; } st.rm = null; st.screen = 'recalls'; render(); },
   rmScanRoom(){
     const rm = st.rm;
@@ -410,6 +426,20 @@ const A = Object.assign({},  WLA, {
     const it = roomItems().find(i => i.id === rm.cur); if(it) rmDraftItem(it, { status:'found', qty, uom:rm.uom });
   },
   rmSaveRoom(){ return rmSaveRoom(); },
+  rmScanItem(){
+    const rm = st.rm;
+    openScanner({ kind:'barcode', title:'Scan the expired item', test:() => '100' + (Math.floor(Math.random() * 900) + 100),
+      onValue:v => { rm.eItem = v; rm.err = ''; render(); setTimeout(() => { const q = el('rm_eqty'); if(q) q.focus(); }, 50); }, onCancel:() => render() });
+  },
+  rmExpAdd(){ rmTakeExpired(); render(); },
+  rmDelExp(d){ st.rm.exp.splice(Number(d.n), 1); render(); },
+  async rmSaveExpiry(){
+    const rm = st.rm; if(st.busy) return;
+    if((rm.eItem || rm.eQty !== '') && !rmTakeExpired()){ render(); return; }
+    if(!rm.exp.length){ rm.err = 'Add the expired item(s), or tap “No expired items in this room”.'; render(); return; }
+    await rmFinishExpiry({ status:'found', expired:rm.exp.map(e => ({ item:e.item, qty:e.qty, expiry:e.expiry })) });
+  },
+  async rmNoExpiry(){ if(!st.busy) await rmFinishExpiry({ status:'not_found' }); },
   showRooms(){ st.roomList = true; render(); },
   rmCancelItem(){ st.rm.cur = null; st.rm.bins = []; render(); },
   rmScanBin(){
@@ -445,6 +475,19 @@ const A = Object.assign({},  WLA, {
   },
 });
 
+function rmTakeExpired(){
+  const rm = st.rm, qty = Number(rm.eQty);
+  if(!rm.eItem.trim()){ rm.err = 'Scan or type the expired item number.'; return false; }
+  if(rm.eQty === '' || !isFinite(qty) || qty <= 0){ rm.err = 'Enter how many you pulled (more than 0).'; return false; }
+  rm.exp.push({ item:rm.eItem.trim(), qty, expiry:rm.eDate || '' }); rm.eItem = ''; rm.eQty = ''; rm.eDate = ''; rm.err = ''; return true;
+}
+async function rmFinishExpiry(res){
+  const rm = st.rm, it = roomItems().find(i => i.status === 'open'); if(!it){ finishRoom(); return; }
+  st.busy = true; rm.err = ''; render();
+  try{ await rmCommit(it, res); }catch(e){ rm.err = 'Not saved: ' + (e.message || e) + ' Try again.'; }
+  st.busy = false;
+  if(!rm.err) finishRoom(); else render();
+}
 function rmTakeBin(){     // moves the bin and quantity in the boxes into the item's list
   const rm = st.rm, qty = Number(rm.qty);
   if(!rm.bin.trim()){ rm.err = 'Scan or type the bin number.'; return false; }
@@ -471,6 +514,9 @@ rootEl.addEventListener('input', e => {
   if(id === 'loginName') st.loginName = e.target.value;
   else if(id === 'rm_bin' && st.rm) st.rm.bin = e.target.value;
   else if(id === 'rm_qty' && st.rm) st.rm.qty = e.target.value;
+  else if(id === 'rm_eitem' && st.rm) st.rm.eItem = e.target.value;
+  else if(id === 'rm_eqty' && st.rm) st.rm.eQty = e.target.value;
+  else if(id === 'rm_edate' && st.rm) st.rm.eDate = e.target.value;
   else wlInput(e);
 });
 rootEl.addEventListener('keydown', e => { if(e.key === 'Enter' && (e.target.id === 'loginPin' || e.target.id === 'loginName')) A.login(); });

@@ -77,7 +77,7 @@ const DEMO_ACCOUNTS = [
 ];
 
 /* ---------- shared data cache ---------- */
-const S = { users:[], logs:[], assignments:[], audit:[], shifts:[], worklists:[], workitems:[], hospitals:[], config:normalizeConfig(null) };
+const S = { users:[], logs:[], assignments:[], audit:[], shifts:[], worklists:[], workitems:[], supplyrooms:[], hospitals:[], config:normalizeConfig(null) };
 const sync = { error:'' };
 let ME = null;      // signed-in user (set by each page)
 let FLASH = null;
@@ -192,12 +192,12 @@ function audit(action, detail){
 
 /* ---------- loading, seeding, polling ---------- */
 async function fetchAll(){
-  const [users, logs, assignments, auditL, cfg, shifts, worklists, workitems] = await Promise.all([dbLoad('users'), dbLoad('logs'), dbLoad('assignments'), dbLoad('audit'), dbLoadConfig(), API ? dbLoad('shifts') : [],
-    API ? dbLoad('worklists').catch(() => []) : [], API ? dbLoad('workitems').catch(() => []) : []]);
-  return { users, logs, assignments, audit:auditL, shifts, worklists, workitems, fresh:!cfg, config:normalizeConfig(cfg) };
+  const [users, logs, assignments, auditL, cfg, shifts, worklists, workitems, supplyrooms] = await Promise.all([dbLoad('users'), dbLoad('logs'), dbLoad('assignments'), dbLoad('audit'), dbLoadConfig(), API ? dbLoad('shifts') : [],
+    API ? dbLoad('worklists').catch(() => []) : [], API ? dbLoad('workitems').catch(() => []) : [], API ? dbLoad('supplyrooms').catch(() => []) : []]);
+  return { users, logs, assignments, audit:auditL, shifts, worklists, workitems, supplyrooms, fresh:!cfg, config:normalizeConfig(cfg) };
 }
 function applySnap(s){
-  S.users = s.users; S.shifts = s.shifts || []; S.worklists = s.worklists || []; S.workitems = s.workitems || [];
+  S.users = s.users; S.shifts = s.shifts || []; S.worklists = s.worklists || []; S.workitems = s.workitems || []; S.supplyrooms = s.supplyrooms || [];
   S.logs = s.logs.slice().sort((a,b) => b.completedAt - a.completedAt);
   S.assignments = s.assignments.slice().sort((a,b) => b.createdAt - a.createdAt);
   S.audit = s.audit.slice().sort((a,b) => b.at - a.at);
@@ -678,27 +678,27 @@ function matchUser(name){
   return operators().find(o => String(o.name).trim().toLowerCase() === n) || null;
 }
 function parseWorkGrid(grid, kind){
-  const out = { items:[], problems:[] }, conv = kind === 'conversion';
+  const out = { items:[], problems:[] }, conv = kind === 'conversion', expiry = kind === 'expiry';
   if(!grid.length){ out.problems.push('The file is empty.'); return out; }
   const head = grid[0].map(normHead), find = names => head.findIndex(h => names.includes(h));
-  const ci = conv
+  const ci = expiry ? { item:-1 } : conv
     ? { item:find(['olditem', 'olditemnumber', 'olditemno', 'currentitem', 'currentitemnumber']), nw:find(['newitem', 'newitemnumber', 'newitemno']),
         desc:find(['olddescription', 'currentdescription']), nwDesc:find(['newdescription']) }
     : { item:find(['item', 'itemnumber', 'itemno', 'sku', 'material']), desc:find(['description', 'itemdescription', 'desc']), mfr:find(['manufacturer', 'manufacturername', 'mfr']) };
   ci.room = find(['roomname', 'room', 'location']); ci.user = find(['username', 'user', 'assignedto', 'operator', 'employee']);
-  const need = conv ? [['item', 'Old Item #'], ['nw', 'New Item #'], ['room', 'Room Name']] : [['item', 'Item'], ['room', 'Room Name']];
+  const need = expiry ? [['room', 'Room Name']] : conv ? [['item', 'Old Item #'], ['nw', 'New Item #'], ['room', 'Room Name']] : [['item', 'Item'], ['room', 'Room Name']];
   need.filter(x => ci[x[0]] < 0).forEach(x => out.problems.push('No “' + x[1] + '” column found in the first row.'));
   if(out.problems.length) return out;
   const seen = new Set(), unknown = new Set();
   grid.slice(1).forEach((r, i) => {
     const g = k => ci[k] >= 0 ? String(r[ci[k]] == null ? '' : r[ci[k]]).trim() : '';
-    const x = { itemNumber:g('item'), description:g('desc'), manufacturer:g('mfr'), newItemNumber:g('nw'), newDescription:g('nwDesc'), room:g('room'), userName:g('user') };
-    if(!x.itemNumber && !x.room && !x.newItemNumber) return;
+    const x = { itemNumber:expiry ? 'Expiry check' : g('item'), description:g('desc'), manufacturer:g('mfr'), newItemNumber:g('nw'), newDescription:g('nwDesc'), room:g('room'), userName:g('user') };
+    if(!x.room && (expiry || (!x.itemNumber && !x.newItemNumber))) return;
     const miss = !x.itemNumber ? (conv ? 'Old Item #' : 'Item') : (conv && !x.newItemNumber) ? 'New Item #' : !x.room ? 'Room Name' : '';
     if(miss){ out.problems.push('Row ' + (i + 2) + ' is missing the ' + miss + '.'); return; }
     if(x.userName && !matchUser(x.userName)){ unknown.add(x.userName); x.userName = ''; }
     const key = x.itemNumber + '|' + x.room.toLowerCase();
-    if(seen.has(key)){ out.problems.push('Row ' + (i + 2) + ': ' + x.itemNumber + ' is listed twice for ' + x.room + ' (kept once).'); return; }
+    if(seen.has(key)){ out.problems.push('Row ' + (i + 2) + ': ' + (expiry ? x.room + ' is listed twice' : x.itemNumber + ' is listed twice for ' + x.room) + ' (kept once).'); return; }
     seen.add(key); out.items.push(x);
   });
   unknown.forEach(n => out.problems.push('“' + n + '” is not an active operator at this hospital, so that work is left unassigned.'));
@@ -708,11 +708,13 @@ function parseWorkGrid(grid, kind){
 }
 function readWorkRows(grid){ return parseWorkGrid(grid, 'recall'); }
 function readConversionRows(grid){ return parseWorkGrid(grid, 'conversion'); }
+function expiryTemplateCsv(){ return csvText([['Room Name', 'User Name'], ['OR 1', 'J. Alvarez'], ['OR 2', 'M. Chen'], ['Core · OR Hallway', 'J. Alvarez']]); }
 function workTemplateCsv(){ return csvText([['Item', 'Room Name', 'User Name'], ['100234', 'OR 1', 'J. Alvarez'], ['100234', 'OR 2', 'M. Chen'], ['100877', 'Core · OR Hallway', 'J. Alvarez']]); }
 function conversionTemplateCsv(){ return csvText([['Old Item #', 'New Item #', 'Room Name', 'User Name'], ['100234', '100235', 'OR 1', 'J. Alvarez'], ['100234', '100235', 'OR 2', 'M. Chen']]); }
 /* One line per bin (or one line for an item with no bin), with who did it and when. */
 function workResultsCsv(list){
   if(list.kind === 'conversion') return conversionResultsCsv(list);
+  if(list.kind === 'expiry') return expiryResultsCsv(list);
   const rows = [['Recall', 'Reference', 'Item #', 'Description', 'Manufacturer', 'Room', 'Status', 'Bin #', 'Quantity', 'Completed by', 'Date', 'Time', 'Note']];
   S.workitems.filter(i => i.listId === list.id).forEach(i => {
     const d = i.doneAt ? new Date(i.doneAt) : null, date = d ? d.toLocaleDateString() : '', time = d ? d.toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) : '';
@@ -720,6 +722,17 @@ function workResultsCsv(list){
     const base = [list.title, list.reference, i.itemNumber, i.description, i.manufacturer, i.room, st];
     if(i.bins.length) i.bins.forEach(b => rows.push(base.concat([b.bin, b.qty, i.doneBy, date, time, i.note])));
     else rows.push(base.concat(['', i.status === 'not_found' ? 0 : '', i.doneBy, date, time, i.note]));
+  });
+  return csvText(rows);
+}
+function expiryResultsCsv(list){     // one line per expired item pulled, or one line saying nothing was expired
+  const rows = [['Expiry check', 'Reference', 'Room', 'Result', 'Expired item #', 'Quantity', 'Expiry date', 'Completed by', 'Date', 'Time']];
+  S.workitems.filter(i => i.listId === list.id).forEach(i => {
+    const d = i.doneAt ? new Date(i.doneAt) : null, date = d ? d.toLocaleDateString() : '', time = d ? d.toLocaleTimeString([], { hour:'2-digit', minute:'2-digit' }) : '';
+    const base = [list.title, list.reference, i.room];
+    if(i.status === 'open') rows.push(base.concat(['Open', '', '', '', '', '', '']));
+    else if(i.status === 'not_found') rows.push(base.concat(['No expired items', '', 0, '', i.doneBy, date, time]));
+    else i.bins.forEach(b => rows.push(base.concat(['Expired items removed', b.item, b.qty, b.expiry, i.doneBy, date, time])));
   });
   return csvText(rows);
 }
@@ -736,20 +749,80 @@ function sameRoom(a, b){ return String(a || '').trim().toLowerCase() === String(
 /* ---------- supervisor / administrator: upload and manage recall and conversion lists (used by index.html and admin.html) ---------- */
 function listById(id){ return S.worklists.find(l => l.id === id); }
 const WL = { up:null, listId:null, openRoom:null, busy:false };
+/* clean supply rooms: a supervisor uploads who covers each one */
+const SA = { file:'', rows:[], problems:[], busy:false };
+function supplyTemplateCsv(){
+  const names = S.supplyrooms.slice(0, 3).map(r => r.name), ops = operators().map(o => o.name);
+  const ex = names.length ? names : ['4 West Clean Supply', '5 East Clean Supply'];
+  return csvText([['Supply Room', 'User Name']].concat(ex.map((n, i) => [n, ops[i % Math.max(1, ops.length)] || 'J. Alvarez'])));
+}
+function parseSupplyGrid(grid){
+  const out = { rows:[], problems:[] };
+  if(!grid.length){ out.problems.push('The file is empty.'); return out; }
+  const head = grid[0].map(normHead), find = names => head.findIndex(h => names.includes(h));
+  const ci = { room:find(['supplyroom', 'supplyroomname', 'unit', 'unitname', 'room', 'roomname', 'unloadingpoint']), user:find(['username', 'user', 'assignedto', 'operator', 'employee']) };
+  if(ci.room < 0) out.problems.push('No “Supply Room” column found in the first row.');
+  if(ci.user < 0) out.problems.push('No “User Name” column found in the first row.');
+  if(out.problems.length) return out;
+  const unkR = new Set(), unkU = new Set();
+  grid.slice(1).forEach(r => {
+    const room = String(r[ci.room] == null ? '' : r[ci.room]).trim(), userName = String(r[ci.user] == null ? '' : r[ci.user]).trim();
+    if(!room && !userName) return;
+    if(!room){ out.problems.push('A row has a user but no supply room (' + userName + ').'); return; }
+    if(!S.supplyrooms.some(x => sameRoom(x.name, room))){ unkR.add(room); return; }
+    if(userName && !matchUser(userName)){ unkU.add(userName); return; }
+    out.rows.push({ room, userName });
+  });
+  unkR.forEach(n => out.problems.push('“' + n + '” is not a supply room at this hospital. Add it under Configuration > Unloading points first (skipped).'));
+  unkU.forEach(n => out.problems.push('“' + n + '” is not an active operator here (skipped).'));
+  if(!out.rows.length && !out.problems.length) out.problems.push('No usable rows were found.');
+  return out;
+}
+function supplyAssignPanel(){
+  if(!API) return '';
+  const rooms = S.supplyrooms, assigned = rooms.filter(r => r.users.length).length;
+  return `<div class="panel">
+    <div style="font-weight:600; margin-bottom:2px;">Clean supply room assignments</div>
+    <div class="mini">${rooms.length ? rooms.length + ' supply room' + (rooms.length === 1 ? '' : 's') + ' at this hospital, ' + assigned + ' with a user assigned.' : 'No supply rooms yet. An administrator adds them under Configuration > Unloading points.'}</div>
+    ${rooms.length ? `<div style="margin-top:10px; padding:10px 12px; border:1px dashed var(--line); border-radius:10px;">
+      <div class="mini"><b>Step 1.</b> Download the sample file (columns <b>Supply Room, User Name</b>) and put the user next to each supply room. A room can have more than one line if several people cover it.</div>
+      <button class="btn sm" style="margin-top:8px;" data-do="dlSupplyTemplate">⬇ Download sample CSV</button></div>
+    <div class="mini" style="margin-top:10px;"><b>Step 2.</b> Upload the finished file (.csv or .xlsx). Each supply room in the file gets exactly the users listed for it.</div>
+    <input type="file" id="sa_file" accept=".csv,.xlsx,.xls,text/csv" style="margin-top:6px;">
+    ${SA.file ? `<div class="mini" style="margin-top:8px;"><b>${esc(SA.file)}</b>: ${SA.rows.length} line${SA.rows.length === 1 ? '' : 's'} ready</div>` : ''}
+    ${SA.problems.length ? `<div class="err" style="margin-top:8px;">${SA.problems.slice(0, 6).map(esc).join('<br>')}${SA.problems.length > 6 ? '<br>and ' + (SA.problems.length - 6) + ' more.' : ''}</div>` : ''}
+    <button class="primary-btn" style="margin-top:12px;" data-do="applySupply" ${SA.busy || !SA.rows.length ? 'disabled' : ''}>${SA.busy ? 'Saving…' : 'Save supply room assignments'}</button>
+    <div class="sec-title">Who covers what</div>
+    ${rooms.map(r => `<div class="mini" style="padding:4px 0; border-top:1px solid var(--line);"><b>${esc(r.name)}</b>${r.departmentName ? ' · ' + esc(r.departmentName) : ''}<br>${r.users.length ? r.users.map(u => esc(u.name)).join(', ') : '<i>no one assigned</i>'}</div>`).join('')}` : ''}
+  </div>`;
+}
+async function readSupplyUpload(file){
+  SA.file = file.name; SA.rows = []; SA.problems = [];
+  try{
+    let grid;
+    if(/\.xlsx?$/i.test(file.name)){
+      if(!window.XLSX) throw new Error('The Excel reader could not load. Save the sheet as CSV and try again.');
+      const wb = XLSX.read(await file.arrayBuffer(), { type:'array' });
+      grid = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header:1, raw:false, defval:'' });
+    } else grid = csvParse(await file.text());
+    const r = parseSupplyGrid(grid); SA.rows = r.rows; SA.problems = r.problems;
+  }catch(e){ SA.problems = ['Could not read that file: ' + (e.message || e)]; }
+  render();
+}
 /* supervisor side */
 function listsView(){
   if(!API) return '<div class="screen"><div class="panel"><b>Recall lists need the shared database.</b><div class="mini" style="margin-top:4px;">They are available once the app is connected to Neon.</div></div></div>';
   if(WL.listId && listById(WL.listId)) return listDetailView(listById(WL.listId));
-  const up = WL.up, conv = !!up && up.kind === 'conversion';
+  const up = WL.up, conv = !!up && up.kind === 'conversion', exp = !!up && up.kind === 'expiry';
   const upload = `<div class="panel">
       <div style="font-weight:600; margin-bottom:2px;">New work list</div>
-      <label class="f" style="margin-top:6px;">Type of work</label><select id="up_kind"><option value="recall">Recall (find the item, scan bins, count)</option><option value="conversion" ${conv ? 'selected' : ''}>Item conversion (replace the old item with the new one)</option></select>
+      <label class="f" style="margin-top:6px;">Type of work</label><select id="up_kind"><option value="recall">Recall (find the item, scan bins, count)</option><option value="conversion" ${conv ? 'selected' : ''}>Item conversion (replace the old item with the new one)</option><option value="expiry" ${exp ? 'selected' : ''}>Expiry check (check a room for expired items)</option></select>
       <div style="margin-top:10px; padding:10px 12px; border:1px dashed var(--line); border-radius:10px;">
-        <div class="mini"><b>Step 1.</b> Download the sample file and fill it in. It has these columns: ${conv ? '<b>Old Item #, New Item #, Room Name, User Name</b>' : '<b>Item, Room Name, User Name</b>'}. Replace the example rows with yours (one line per item per room). The user named on a line gets that work when they sign in; leave User Name empty to assign it later.</div>
+        <div class="mini"><b>Step 1.</b> Download the sample file and fill it in. It has these columns: ${exp ? '<b>Room Name, User Name</b>' : conv ? '<b>Old Item #, New Item #, Room Name, User Name</b>' : '<b>Item, Room Name, User Name</b>'}. Replace the example rows with yours (one line per ${exp ? 'room' : 'item per room'}). The user named on a line gets that work when they sign in; leave User Name empty to assign it later.</div>
         <button class="btn sm" style="margin-top:8px;" data-do="dlTemplate">⬇ Download sample CSV</button>
       </div>
       <div class="mini" style="margin-top:10px;"><b>Step 2.</b> Upload the finished file (.csv or .xlsx) below.</div>
-      <label class="f">Title</label><input type="text" id="up_title" value="${esc(up ? up.title : '')}" placeholder="${conv ? 'e.g. Bone screw box of 20 conversion' : 'e.g. Bone screw recall'}">
+      <label class="f">Title</label><input type="text" id="up_title" value="${esc(up ? up.title : '')}" placeholder="${exp ? 'e.g. December expiry check' : conv ? 'e.g. Bone screw box of 20 conversion' : 'e.g. Bone screw recall'}">
       <label class="f">${conv ? 'Reference (optional)' : 'Recall reference (optional)'}</label><input type="text" id="up_ref" value="${esc(up ? up.ref : '')}" placeholder="e.g. FDA Z-1234-2026">
       <label class="f">Spreadsheet</label><input type="file" id="up_file" accept=".csv,.xlsx,.xls,text/csv">
       ${up && up.file ? `<div class="mini" style="margin-top:8px;"><b>${esc(up.file)}</b>: ${up.items.length} line${up.items.length === 1 ? '' : 's'} in ${new Set(up.items.map(i => i.room.toLowerCase())).size} room(s), ${up.items.filter(i => i.userName).length} already assigned to a user</div>` : ''}
@@ -757,10 +830,10 @@ function listsView(){
       <button class="primary-btn" style="margin-top:12px;" data-do="createList" ${WL.busy || !up || !up.items.length ? 'disabled' : ''}>${WL.busy ? 'Uploading…' : 'Create work list'}</button>
     </div>`;
   const lists = S.worklists;
-  return `<div class="screen"><div class="section-title" style="margin-bottom:12px;">Recalls and item conversions${roleTag(ME)}</div>${flashHtml()}${upload}
+  return `<div class="screen"><div class="section-title" style="margin-bottom:12px;">Recalls and item conversions${roleTag(ME)}</div>${flashHtml()}${upload}${supplyAssignPanel()}
     <div class="sec-title">Work lists <span class="chip">${lists.length}</span></div>
     ${lists.length ? lists.map(l => `<div class="panel" style="padding:12px 14px;" data-do="openList" data-id="${l.id}">
-      <div class="row"><div class="grow"><div style="font-weight:600;">${l.kind === 'conversion' ? '🔄 ' : '🚨 '}${esc(l.title)}</div><div class="mini">${l.kind === 'conversion' ? 'Item conversion · ' : 'Recall · '}${l.reference ? esc(l.reference) + ' · ' : ''}${fmtDateTime(l.createdAt)}</div></div>
+      <div class="row"><div class="grow"><div style="font-weight:600;">${l.kind === 'expiry' ? '⏳ ' : l.kind === 'conversion' ? '🔄 ' : '🚨 '}${esc(l.title)}</div><div class="mini">${l.kind === 'expiry' ? 'Expiry check · ' : l.kind === 'conversion' ? 'Item conversion · ' : 'Recall · '}${l.reference ? esc(l.reference) + ' · ' : ''}${fmtDateTime(l.createdAt)}</div></div>
       ${l.status === 'closed' ? '<span class="chip">Closed</span>' : l.done === l.total ? '<span class="chip ok">Complete</span>' : '<span class="chip prog">Open</span>'}<span class="chev">›</span></div>
       <div style="height:6px; background:var(--line); border-radius:4px; margin-top:8px; overflow:hidden;"><div style="height:100%; width:${l.total ? Math.round(l.done * 100 / l.total) : 0}%; background:var(--good);"></div></div>
       <div class="mini" style="margin-top:4px;">${l.done} of ${l.total} items checked</div></div>`).join('') : '<div class="empty-log" style="padding:14px 0;">No lists yet. Upload your first one above.</div>'}</div>`;
@@ -779,8 +852,9 @@ function listDetailView(l){
         <div class="mini">${d} of ${r.items.length} checked</div></div>
         ${d === r.items.length ? '<span class="chip ok">Done</span>' : ''}</div>
       <select data-wl="room" data-room="${esc(r.room)}" ${closed || d === r.items.length ? 'disabled' : ''} style="margin-top:8px;">${mixed ? '<option value="__mixed" selected>Several people</option>' : ''}${opts(one)}</select>
-      ${open ? r.items.map(i => `<div style="border-top:1px solid var(--line); margin-top:8px; padding-top:8px;" class="mini"><b>${esc(i.itemNumber)}</b> ${esc(i.description)}<br>
-        ${l.kind === 'conversion' ? '→ <b>' + esc(i.newItem) + '</b> · ' : ''}${i.status === 'open' ? 'Not checked yet' : i.status === 'not_found' ? (l.kind === 'conversion' ? 'None found' : 'Not found') : l.kind === 'conversion' ? 'Replaced ' + esc(i.qty) + ' ' + esc(i.uom) : i.bins.map(b => 'Bin ' + esc(b.bin) + ' × ' + esc(b.qty)).join(' · ')}${i.doneBy ? ' · ' + esc(i.doneBy) + ' · ' + fmtDateTime(i.doneAt) : ''}
+      ${open ? r.items.map(i => `<div style="border-top:1px solid var(--line); margin-top:8px; padding-top:8px;" class="mini">${l.kind === 'expiry' ? '' : `<b>${esc(i.itemNumber)}</b> ${esc(i.description)}<br>`}
+        ${l.kind === 'expiry' ? (i.status === 'open' ? 'Not checked yet' : i.status === 'not_found' ? 'No expired items' : i.bins.map(b => 'Expired ' + esc(b.item) + ' × ' + esc(b.qty) + (b.expiry ? ' (exp ' + esc(b.expiry) + ')' : '')).join(' · ')) : ''}
+        ${l.kind === 'expiry' ? '' : (l.kind === 'conversion' ? '→ <b>' + esc(i.newItem) + '</b> · ' : '') + (i.status === 'open' ? 'Not checked yet' : i.status === 'not_found' ? (l.kind === 'conversion' ? 'None found' : 'Not found') : l.kind === 'conversion' ? 'Replaced ' + esc(i.qty) + ' ' + esc(i.uom) : i.bins.map(b => 'Bin ' + esc(b.bin) + ' × ' + esc(b.qty)).join(' · '))}${i.doneBy ? ' · ' + esc(i.doneBy) + ' · ' + fmtDateTime(i.doneAt) : ''}
         ${i.status !== 'open' && !closed ? ` <a data-do="reopenItem" data-id="${i.id}">Re-open</a>` : ''}</div>`).join('') : ''}
     </div>`;
   };
@@ -812,7 +886,7 @@ async function readUpload(file){
       const wb = XLSX.read(await file.arrayBuffer(), { type:'array' });
       grid = XLSX.utils.sheet_to_json(wb.Sheets[wb.SheetNames[0]], { header:1, raw:false, defval:'' });
     } else grid = csvParse(await file.text());
-    const r = up.kind === 'conversion' ? readConversionRows(grid) : readWorkRows(grid); up.items = r.items; up.problems = r.problems;
+    const r = parseWorkGrid(grid, up.kind); up.items = r.items; up.problems = r.problems;
     if(!up.title) up.title = file.name.replace(/\.[^.]+$/, '');
   }catch(e){ up.problems = ['Could not read that file: ' + (e.message || e)]; }
   render();
@@ -820,7 +894,18 @@ async function readUpload(file){
 
 
 const WLA = {
-  dlTemplate(){ const c = WL.up && WL.up.kind === 'conversion'; downloadText(c ? 'Item conversion sample.csv' : 'Recall list sample.csv', c ? conversionTemplateCsv() : workTemplateCsv()); },
+  dlSupplyTemplate(){ downloadText('Supply room assignments sample.csv', supplyTemplateCsv()); },
+  async applySupply(){
+    if(SA.busy || !SA.rows.length) return; SA.busy = true; render();
+    try{
+      const r = await apiCall({ op:'assignSupplyRooms', data:{ by:ME.id, rows:SA.rows } });
+      applySnap(await fetchAll());
+      SA.file = ''; SA.rows = []; SA.problems = [];
+      flash('Saved. ' + r.rooms + ' supply room' + (r.rooms === 1 ? '' : 's') + ' updated.');
+    }catch(e){ SA.problems = ['Could not save: ' + (e.message || e)]; }
+    SA.busy = false; render();
+  },
+  dlTemplate(){ const k = WL.up && WL.up.kind; downloadText(k === 'expiry' ? 'Expiry check sample.csv' : k === 'conversion' ? 'Item conversion sample.csv' : 'Recall list sample.csv', k === 'expiry' ? expiryTemplateCsv() : k === 'conversion' ? conversionTemplateCsv() : workTemplateCsv()); },
   async createList(){
     const up = WL.up; if(!up || !up.items.length || WL.busy) return;
     if(!up.title.trim()){ up.problems = ['Give the list a title first.']; render(); return; }
@@ -856,6 +941,7 @@ const WLA = {
 function wlChange(e){     // returns true when the event belonged to the work-list screens
   const t = e.target;
   if(t.id === 'up_kind'){ WL.up = WL.up || { title:'', ref:'', file:'', items:[], problems:[] }; WL.up.kind = t.value; WL.up.items = []; WL.up.file = ''; WL.up.problems = []; render(); return true; }
+  if(t.id === 'sa_file'){ if(t.files && t.files[0]) readSupplyUpload(t.files[0]); return true; }
   if(t.id === 'up_file'){ if(t.files && t.files[0]) readUpload(t.files[0]); return true; }
   if(t.dataset && t.dataset.wl === 'room'){ if(t.value !== '__mixed') listAssign(WL.listId, [t.dataset.room], t.value); return true; }
   if(t.dataset && t.dataset.wl === 'all'){ listAssign(WL.listId, null, t.value); return true; }
