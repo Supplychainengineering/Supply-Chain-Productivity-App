@@ -52,7 +52,7 @@ function topbar(){
   </div>`;
 }
 function bottomNav(){
-  const items = isAdminUser() ? [['overview','📊','Overview'], ['config','⚙️','Configuration']] : [['overview','📊','Overview']];
+  const items = [['overview','📊','Overview'], ['work','📝','Work Assignment']].concat(isAdminUser() ? [['config','⚙️','Configuration']] : []);
   return `<div class="bottom-nav">${items.map(([s,ic,label]) =>
     `<div class="nav-btn ${st.screen === s ? 'active' : ''}" data-do="nav" data-id="${s}"><span class="ic">${ic}</span>${label}</div>`).join('')}</div>`;
 }
@@ -474,7 +474,7 @@ function render(){
   let html;
   if(!ME){ html = loginView(); }
   else {
-    html = topbar() + (st.screen === 'overview' || !isAdminUser() ? (WL.listId && listById(WL.listId) ? listsView() : dashboardView(false) + listsView()) : configView()) + bottomNav() + actModal() + userModal();
+    html = topbar() + (st.screen === 'work' ? listsView() : st.screen === 'overview' || !isAdminUser() ? dashboardView(false) : configView()) + bottomNav() + actModal() + userModal();
   }
   const sy = [...root.querySelectorAll('.modal-sheet')].map(x => x.scrollTop);
   root.innerHTML = syncBanner() + html;

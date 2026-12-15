@@ -30,7 +30,7 @@ function selfStart(){ return S.config.settings.allowSelfStart; }
 function landing(u){ return u.role === 'operator' ? (selfStart() ? 'dept' : 'home') : 'assign'; }
 function navItems(){
   if(ME.role === 'operator') return [['home','▦','Run'], ['stats','📊','My stats']];
-  return API ? [['assign','📝','Assign'], ['lists','🚨','Recalls'], ['dashboard','📊','Dashboard']] : [['assign','📝','Assign'], ['dashboard','📊','Dashboard']];
+  return API ? [['assign','📝','Assign'], ['lists','📝','Work'], ['dashboard','📊','Dashboard']] : [['assign','📝','Assign'], ['dashboard','📊','Dashboard']];
 }
 
 /* ---------- operator task flow (steps come from the activity's flow) ---------- */

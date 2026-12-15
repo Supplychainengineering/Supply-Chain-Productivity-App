@@ -748,7 +748,7 @@ function conversionResultsCsv(list){
 function sameRoom(a, b){ return String(a || '').trim().toLowerCase() === String(b || '').trim().toLowerCase(); }
 /* ---------- supervisor / administrator: upload and manage recall and conversion lists (used by index.html and admin.html) ---------- */
 function listById(id){ return S.worklists.find(l => l.id === id); }
-const WL = { up:null, listId:null, openRoom:null, busy:false };
+const WL = { up:null, listId:null, openRoom:null, busy:false, type:'recall' };
 /* clean supply rooms: a supervisor uploads who covers each one */
 const SA = { file:'', rows:[], problems:[], busy:false };
 function supplyTemplateCsv(){
@@ -810,13 +810,13 @@ async function readSupplyUpload(file){
   render();
 }
 /* supervisor side */
+const WORK_TYPES = [['recall', 'Recall'], ['conversion', 'Item conversion'], ['expiry', 'Expiry check'], ['supply', 'Clean supply room assignments']];
 function listsView(){
   if(!API) return '<div class="screen"><div class="panel"><b>Recall lists need the shared database.</b><div class="mini" style="margin-top:4px;">They are available once the app is connected to Neon.</div></div></div>';
   if(WL.listId && listById(WL.listId)) return listDetailView(listById(WL.listId));
-  const up = WL.up, conv = !!up && up.kind === 'conversion', exp = !!up && up.kind === 'expiry';
+  const type = WL.type, up = WL.up && WL.up.kind === type ? WL.up : null, conv = type === 'conversion', exp = type === 'expiry';
   const upload = `<div class="panel">
       <div style="font-weight:600; margin-bottom:2px;">New work list</div>
-      <label class="f" style="margin-top:6px;">Type of work</label><select id="up_kind"><option value="recall">Recall (find the item, scan bins, count)</option><option value="conversion" ${conv ? 'selected' : ''}>Item conversion (replace the old item with the new one)</option><option value="expiry" ${exp ? 'selected' : ''}>Expiry check (check a room for expired items)</option></select>
       <div style="margin-top:10px; padding:10px 12px; border:1px dashed var(--line); border-radius:10px;">
         <div class="mini"><b>Step 1.</b> Download the sample file and fill it in. It has these columns: ${exp ? '<b>Room Name, User Name</b>' : conv ? '<b>Old Item #, New Item #, Room Name, User Name</b>' : '<b>Item, Room Name, User Name</b>'}. Replace the example rows with yours (one line per ${exp ? 'room' : 'item per room'}). The user named on a line gets that work when they sign in; leave User Name empty to assign it later.</div>
         <button class="btn sm" style="margin-top:8px;" data-do="dlTemplate">⬇ Download sample CSV</button>
@@ -829,9 +829,12 @@ function listsView(){
       ${up && up.problems.length ? `<div class="err" style="margin-top:8px;">${up.problems.slice(0, 6).map(esc).join('<br>')}${up.problems.length > 6 ? '<br>and ' + (up.problems.length - 6) + ' more.' : ''}</div>` : ''}
       <button class="primary-btn" style="margin-top:12px;" data-do="createList" ${WL.busy || !up || !up.items.length ? 'disabled' : ''}>${WL.busy ? 'Uploading…' : 'Create work list'}</button>
     </div>`;
-  const lists = S.worklists;
-  return `<div class="screen"><div class="section-title" style="margin-bottom:12px;">Recalls and item conversions${roleTag(ME)}</div>${flashHtml()}${upload}${supplyAssignPanel()}
-    <div class="sec-title">Work lists <span class="chip">${lists.length}</span></div>
+  const lists = S.worklists.filter(l => (l.kind || 'recall') === type);
+  const picker = `<div class="panel"><label class="f" style="margin-top:0;">Work being done</label>
+      <select id="wa_type">${WORK_TYPES.map(w => `<option value="${w[0]}" ${w[0] === type ? 'selected' : ''}>${w[1]}</option>`).join('')}</select></div>`;
+  if(type === 'supply') return `<div class="screen"><div class="section-title" style="margin-bottom:12px;">Work Assignment${roleTag(ME)}</div>${flashHtml()}${picker}${supplyAssignPanel()}</div>`;
+  return `<div class="screen"><div class="section-title" style="margin-bottom:12px;">Work Assignment${roleTag(ME)}</div>${flashHtml()}${picker}${upload}
+    <div class="sec-title">${WORK_TYPES.find(w => w[0] === type)[1].split(' (')[0]} lists <span class="chip">${lists.length}</span></div>
     ${lists.length ? lists.map(l => `<div class="panel" style="padding:12px 14px;" data-do="openList" data-id="${l.id}">
       <div class="row"><div class="grow"><div style="font-weight:600;">${l.kind === 'expiry' ? '⏳ ' : l.kind === 'conversion' ? '🔄 ' : '🚨 '}${esc(l.title)}</div><div class="mini">${l.kind === 'expiry' ? 'Expiry check · ' : l.kind === 'conversion' ? 'Item conversion · ' : 'Recall · '}${l.reference ? esc(l.reference) + ' · ' : ''}${fmtDateTime(l.createdAt)}</div></div>
       ${l.status === 'closed' ? '<span class="chip">Closed</span>' : l.done === l.total ? '<span class="chip ok">Complete</span>' : '<span class="chip prog">Open</span>'}<span class="chev">›</span></div>
@@ -878,7 +881,7 @@ async function listAssign(listId, rooms, userId){
   render();
 }
 async function readUpload(file){
-  const up = WL.up = { kind:(WL.up && WL.up.kind) || 'recall', title:(el('up_title') || {}).value || '', ref:(el('up_ref') || {}).value || '', file:file.name, items:[], problems:[] };
+  const up = WL.up = { kind:WL.type, title:(el('up_title') || {}).value || '', ref:(el('up_ref') || {}).value || '', file:file.name, items:[], problems:[] };
   try{
     let grid;
     if(/\.xlsx?$/i.test(file.name)){
@@ -905,14 +908,14 @@ const WLA = {
     }catch(e){ SA.problems = ['Could not save: ' + (e.message || e)]; }
     SA.busy = false; render();
   },
-  dlTemplate(){ const k = WL.up && WL.up.kind; downloadText(k === 'expiry' ? 'Expiry check sample.csv' : k === 'conversion' ? 'Item conversion sample.csv' : 'Recall list sample.csv', k === 'expiry' ? expiryTemplateCsv() : k === 'conversion' ? conversionTemplateCsv() : workTemplateCsv()); },
+  dlTemplate(){ const k = WL.type; downloadText(k === 'expiry' ? 'Expiry check sample.csv' : k === 'conversion' ? 'Item conversion sample.csv' : 'Recall list sample.csv', k === 'expiry' ? expiryTemplateCsv() : k === 'conversion' ? conversionTemplateCsv() : workTemplateCsv()); },
   async createList(){
     const up = WL.up; if(!up || !up.items.length || WL.busy) return;
     if(!up.title.trim()){ up.problems = ['Give the list a title first.']; render(); return; }
     WL.busy = true; render();
     try{
       const id = newId('wl');
-      await apiCall({ op:'put', table:'worklists', id, data:{ title:up.title.trim(), reference:up.ref.trim(), kind:up.kind, createdBy:ME.id, items:up.items } });
+      await apiCall({ op:'put', table:'worklists', id, data:{ title:up.title.trim(), reference:up.ref.trim(), kind:WL.type, createdBy:ME.id, items:up.items } });
       applySnap(await fetchAll()); WL.up = null; WL.listId = id; WL.openRoom = null;
       flash('List created with ' + up.items.length + ' lines. Now assign the rooms.');
     }catch(e){ up.problems = ['Could not create the list: ' + (e.message || e)]; }
@@ -940,6 +943,7 @@ const WLA = {
 };
 function wlChange(e){     // returns true when the event belonged to the work-list screens
   const t = e.target;
+  if(t.id === 'wa_type'){ WL.type = t.value; WL.up = null; WL.listId = null; render(); return true; }
   if(t.id === 'up_kind'){ WL.up = WL.up || { title:'', ref:'', file:'', items:[], problems:[] }; WL.up.kind = t.value; WL.up.items = []; WL.up.file = ''; WL.up.problems = []; render(); return true; }
   if(t.id === 'sa_file'){ if(t.files && t.files[0]) readSupplyUpload(t.files[0]); return true; }
   if(t.id === 'up_file'){ if(t.files && t.files[0]) readUpload(t.files[0]); return true; }
