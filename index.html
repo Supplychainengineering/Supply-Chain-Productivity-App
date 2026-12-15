@@ -101,8 +101,8 @@ function bottomNav(){
     `<div class="nav-btn ${activeFor(s) ? 'active' : ''}" data-do="nav" data-id="${s}"><span class="ic">${ic}</span>${label}</div>`).join('')}</div>`;
 }
 function recallCard(){
-  const all = API ? myRooms() : [], n = all.filter(r => r.open > 0).length, d = all.length - n;
-  return all.length ? `<div class="assign-card" style="--accent:var(--recalls)" data-do="openRecalls"><span class="icon">🚨</span><div class="grow"><div class="name">Room work</div><div class="mini">${n ? n + ' open work available' : 'No open work'} · ${d} completed</div></div><span class="chev">›</span></div>` : '';
+  const all = API ? myRooms() : [];
+  return all.length ? `<div class="assign-card" style="--accent:var(--recalls)" data-do="openRecalls"><span class="icon">🚨</span><div class="grow"><div class="name">Room work</div><div class="mini">Tap to open</div></div><span class="chev">›</span></div>` : '';
 }
 function deptView(){
   return `<div class="screen">
