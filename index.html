@@ -107,7 +107,6 @@ function recallCard(){
 function deptView(){
   return `<div class="screen">
     <div class="greeting">Hi, <b>${esc(ME.name)}</b>${roleTag(ME)}</div>
-    ${recallCard()}
     <div class="section-title">Which department are you in?</div>
     <div class="dept-list">
       ${getDepartments().filter(d => d.enabled && canDept(d.id)).map(d => `
@@ -139,7 +138,6 @@ function homeView(){
   return `<div class="screen">
     <div class="greeting">Welcome back, <b>${esc(ME.name)}</b>${roleTag(ME)}</div>
     ${self ? `<div class="dept-chip"><span>${dept ? esc(dept.icon) + ' <b>' + esc(dept.name) + '</b>' : ''}</span><a data-do="changeDept">Change department</a></div>` : ''}
-    ${recallCard()}
     ${mine.length ? `<div class="sec-title" style="margin-top:6px;">Assigned to you <span class="chip ok">${mine.length}</span></div>${assigned}`
       : (self ? '' : '<div class="empty-dept"><span class="icon">📭</span>Nothing is assigned to you right now.<br>Your supervisor assigns your work, and it will show up here.</div>')}
     ${self ? '<div class="section-title">What are you running?</div>' : ''}
