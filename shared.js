@@ -817,13 +817,10 @@ function listsView(){
   const type = WL.type, up = WL.up && WL.up.kind === type ? WL.up : null, conv = type === 'conversion', exp = type === 'expiry';
   const upload = `<div class="panel">
       <div style="font-weight:600; margin-bottom:2px;">New work list</div>
-      <div style="margin-top:10px; padding:10px 12px; border:1px dashed var(--line); border-radius:10px;">
-        <div class="mini"><b>Step 1.</b> Download the sample file and fill it in. It has these columns: ${exp ? '<b>Room Name, User Name</b>' : conv ? '<b>Old Item #, New Item #, Room Name, User Name</b>' : '<b>Item, Room Name, User Name</b>'}. Replace the example rows with yours (one line per ${exp ? 'room' : 'item per room'}). The user named on a line gets that work when they sign in; leave User Name empty to assign it later.</div>
-        <button class="btn sm" style="margin-top:8px;" data-do="dlTemplate">⬇ Download sample CSV</button>
+      <div style="margin-top:10px;">
+        <button class="btn sm" style="" data-do="dlTemplate">⬇ Download sample CSV</button>
       </div>
-      <div class="mini" style="margin-top:10px;"><b>Step 2.</b> Upload the finished file (.csv or .xlsx) below.</div>
       <label class="f">Title</label><input type="text" id="up_title" value="${esc(up ? up.title : '')}" placeholder="${exp ? 'e.g. December expiry check' : conv ? 'e.g. Bone screw box of 20 conversion' : 'e.g. Bone screw recall'}">
-      <label class="f">${conv ? 'Reference (optional)' : 'Recall reference (optional)'}</label><input type="text" id="up_ref" value="${esc(up ? up.ref : '')}" placeholder="e.g. FDA Z-1234-2026">
       <label class="f">Spreadsheet</label><input type="file" id="up_file" accept=".csv,.xlsx,.xls,text/csv">
       ${up && up.file ? `<div class="mini" style="margin-top:8px;"><b>${esc(up.file)}</b>: ${up.items.length} line${up.items.length === 1 ? '' : 's'} in ${new Set(up.items.map(i => i.room.toLowerCase())).size} room(s), ${up.items.filter(i => i.userName).length} already assigned to a user</div>` : ''}
       ${up && up.problems.length ? `<div class="err" style="margin-top:8px;">${up.problems.slice(0, 6).map(esc).join('<br>')}${up.problems.length > 6 ? '<br>and ' + (up.problems.length - 6) + ' more.' : ''}</div>` : ''}
