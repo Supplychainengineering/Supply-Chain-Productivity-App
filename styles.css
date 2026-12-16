@@ -265,3 +265,7 @@
 
 .modal-top{z-index:950;}
 .dept-row{margin-top:9px; gap:8px;}
+
+  .flt-row{display:flex; gap:8px; margin-bottom:10px;}
+  .flt{flex:1; min-width:0; display:flex; flex-direction:column; gap:3px; font-size:11px; color:var(--text-dim);}
+  .flt select{width:100%; padding:8px 6px; font-size:13px;}

@@ -944,6 +944,9 @@ const WLA = {
 };
 function wlChange(e){     // returns true when the event belonged to the work-list screens
   const t = e.target;
+  if(t.id === 'f_hosp'){ setOverviewHospital(t.value); return true; }
+  if(t.id === 'f_dept'){ FILT.dept = t.value; render(); return true; }
+  if(t.id === 'f_date'){ FILT.range = t.value; render(); return true; }
   if(t.id === 'wa_type'){ WL.type = t.value; WL.up = null; WL.listId = null; render(); return true; }
   if(t.id === 'up_kind'){ WL.up = WL.up || { title:'', ref:'', file:'', items:[], problems:[] }; WL.up.kind = t.value; WL.up.items = []; WL.up.file = ''; WL.up.problems = []; render(); return true; }
   if(t.id === 'sa_file'){ if(t.files && t.files[0]) readSupplyUpload(t.files[0]); return true; }
@@ -983,18 +986,54 @@ function deptOptions(sel){ return getDepartments().map(d => `<option value="${d.
 
 const PIE = { sel:null };
 const PIE_COLORS = { recall:'#E5484D', conversion:'#3E9BFF', expiry:'#F5A524' };
+const FILT = { hosp:'', dept:'', range:'all', alt:null, busy:false };
+async function setOverviewHospital(code){
+  FILT.hosp = code === HOSP ? '' : code; FILT.alt = null; FILT.dept = '';
+  if(!FILT.hosp){ render(); return; }
+  FILT.busy = true; render();
+  try{
+    const ld = t => apiCall({ op:'list', table:t, hospital:code }).then(r => r.rows).catch(() => []);
+    const [lists, items, users] = await Promise.all([ld('worklists'), ld('workitems'), ld('users')]);
+    FILT.alt = { lists, items, users };
+  }catch(e){ FILT.alt = { lists:[], items:[], users:[] }; }
+  FILT.busy = false; render();
+}
+function rangeStart(r){
+  const d = new Date(); d.setHours(0,0,0,0);
+  if(r === 'today') return d.getTime();
+  if(r === '7') return d.getTime() - 6 * 864e5;
+  if(r === '30') return d.getTime() - 29 * 864e5;
+  return 0;
+}
 function openWorkStats(){
-  const out = {};
+  const src = FILT.hosp && FILT.alt ? FILT.alt : { lists:S.worklists, items:S.workitems, users:S.users };
+  const from = rangeStart(FILT.range), out = {};
+  const deptOf = id => { const u = src.users.find(x => x.id === id); return u ? ((u.access && u.access.departments) || []) : null; };
   [['recall','Recalls'],['conversion','Item conversion'],['expiry','Expiry check']].forEach(([k,label]) => { out[k] = { kind:k, label, open:0, done:0, lists:[] }; });
-  S.worklists.forEach(l => {
-    const g = out[l.kind]; if(!g) return;
+  src.lists.forEach(l => {
+    const g = out[l.kind]; if(!g || (l.createdAt || 0) < from) return;
     const rooms = new Map();
-    S.workitems.filter(i => i.listId === l.id).forEach(i => { const r = rooms.get(i.room) || { open:false }; if(i.status === 'open') r.open = true; rooms.set(i.room, r); });
+    src.items.filter(i => i.listId === l.id).forEach(i => {
+      if(FILT.dept){   // a room counts for a department when its user is set up for that department (no ticks = every department)
+        const ds = i.assignedTo ? deptOf(i.assignedTo) : null;
+        if(!ds || (ds.length && !ds.includes(FILT.dept))) return;
+      }
+      const r = rooms.get(i.room) || { open:false }; if(i.status === 'open') r.open = true; rooms.set(i.room, r);
+    });
+    if(!rooms.size) return;
     const total = rooms.size, open = [...rooms.values()].filter(r => r.open).length;
     g.open += open; g.done += total - open;
     g.lists.push({ id:l.id, title:l.title || l.reference || 'Work list', total, done:total - open, open });
   });
   return out;
+}
+function overviewFilters(){
+  const hs = S.hospitals || [], cur = FILT.hosp || HOSP;
+  const hosp = hs.length > 1 ? `<label class="flt"><span>Hospital</span><select id="f_hosp">${hs.map(h => `<option value="${esc(h.code)}" ${h.code === cur ? 'selected' : ''}>${esc(h.name)}</option>`).join('')}</select></label>`
+    : `<label class="flt"><span>Hospital</span><select id="f_hosp" disabled><option>${esc((hs[0] || {}).name || 'This hospital')}</option></select></label>`;
+  const dept = `<label class="flt"><span>Department</span><select id="f_dept"><option value="">All</option>${getDepartments().filter(d => d.enabled !== false).map(d => `<option value="${esc(d.id)}" ${d.id === FILT.dept ? 'selected' : ''}>${esc(d.name)}</option>`).join('')}</select></label>`;
+  const date = `<label class="flt"><span>Date</span><select id="f_date">${[['all','All time'],['today','Today'],['7','Last 7 days'],['30','Last 30 days']].map(([v,t]) => `<option value="${v}" ${v === FILT.range ? 'selected' : ''}>${t}</option>`).join('')}</select></label>`;
+  return `<div class="flt-row">${hosp}${dept}${date}</div>${FILT.busy ? '<div class="mini" style="margin-bottom:8px;">Loading…</div>' : ''}`;
 }
 function pieSvg(k){
   const tot = k.open + k.done, C = 60, R = 52, col = PIE_COLORS[k.kind];
@@ -1017,7 +1056,7 @@ function openWorkPie(){
     const pct = l.total ? Math.round(l.done / l.total * 100) : 0;
     return `<div class="pie-work"><div class="pie-work-top"><span>${esc(l.title)}</span><span class="mini">${l.done} of ${l.total} rooms · ${pct}%</span></div><div class="pbar"><div class="pbar-fill" style="width:${pct}%;background:#3BB273"></div></div></div>`;
   }).join('') : '<div class="mini">No work uploaded yet.</div>'}</div>` : '<div class="mini" style="text-align:center; margin-top:4px;">Tap a chart to see the work and its progress.</div>';
-  return `<div class="sec-title">Work by activity (rooms)</div><div class="panel"><div class="pie-grid">${cards}</div>${detail}</div>`;
+  return `${overviewFilters()}<div class="sec-title">Work by activity (rooms)</div><div class="panel"><div class="pie-grid">${cards}</div>${detail}</div>`;
 }
 function dashboardView(mine){
   if(!mine) return `<div class="screen">${openWorkPie()}</div>`;
