@@ -998,11 +998,11 @@ function openWorkStats(){
 }
 function pieSvg(k){
   const tot = k.open + k.done, C = 60, R = 52, col = PIE_COLORS[k.kind];
-  if(!tot) return `<svg viewBox="0 0 120 120" width="120" height="120"><circle cx="${C}" cy="${C}" r="${R}" fill="#26384d"/></svg>`;
-  if(!k.open || !k.done) return `<svg viewBox="0 0 120 120" width="120" height="120"><circle cx="${C}" cy="${C}" r="${R}" fill="${k.open ? col : '#3BB273'}"/></svg>`;
+  if(!tot) return `<svg viewBox="0 0 120 120" style="width:100%;max-width:110px;height:auto"><circle cx="${C}" cy="${C}" r="${R}" fill="#26384d"/></svg>`;
+  if(!k.open || !k.done) return `<svg viewBox="0 0 120 120" style="width:100%;max-width:110px;height:auto"><circle cx="${C}" cy="${C}" r="${R}" fill="${k.open ? col : '#3BB273'}"/></svg>`;
   const ang = k.open / tot * Math.PI * 2, a0 = -Math.PI / 2, a1 = a0 + ang, big = ang > Math.PI ? 1 : 0;
   const p = a => (C + R * Math.cos(a)).toFixed(2) + ' ' + (C + R * Math.sin(a)).toFixed(2);
-  return `<svg viewBox="0 0 120 120" width="120" height="120"><circle cx="${C}" cy="${C}" r="${R}" fill="#3BB273"/><path d="M ${C} ${C} L ${p(a0)} A ${R} ${R} 0 ${big} 1 ${p(a1)} Z" fill="${col}"/></svg>`;
+  return `<svg viewBox="0 0 120 120" style="width:100%;max-width:110px;height:auto"><circle cx="${C}" cy="${C}" r="${R}" fill="#3BB273"/><path d="M ${C} ${C} L ${p(a0)} A ${R} ${R} 0 ${big} 1 ${p(a1)} Z" fill="${col}"/></svg>`;
 }
 function openWorkPie(){
   const st = openWorkStats(), kinds = Object.values(st);
@@ -1020,6 +1020,7 @@ function openWorkPie(){
   return `<div class="sec-title">Work by activity (rooms)</div><div class="panel"><div class="pie-grid">${cards}</div>${detail}</div>`;
 }
 function dashboardView(mine){
+  if(!mine) return `<div class="screen">${openWorkPie()}</div>`;
   const logs = mine ? S.logs.filter(l => l.employee === ME.name) : S.logs;
   const recent = logs.slice(0, 20);
   let byOp = '';

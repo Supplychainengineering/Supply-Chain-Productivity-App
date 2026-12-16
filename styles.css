@@ -151,11 +151,11 @@
   label.f{display:block; font-size:10.5px; letter-spacing:.9px; text-transform:uppercase; color:var(--text-dim); font-family:'IBM Plex Mono'; margin:13px 0 5px;}
   .pie-leg{display:flex; align-items:center; gap:10px; padding:7px 2px; font-size:14px; cursor:pointer;}
   .pie-leg .sw{width:12px; height:12px; border-radius:3px; flex:none;}
-  .pie-grid{display:flex; flex-direction:column; gap:12px;}
-  .pie-card{display:flex; flex-direction:column; align-items:center; gap:4px; padding:12px; border:1px solid var(--line); border-radius:12px; cursor:pointer;}
+  .pie-grid{display:flex; gap:8px;}
+  .pie-card{flex:1; min-width:0; text-align:center; display:flex; flex-direction:column; align-items:center; gap:4px; padding:10px 4px; border:1px solid var(--line); border-radius:12px; cursor:pointer;}
   .pie-card.sel{border-color:#fff;}
-  .pie-title{font-weight:600; margin-bottom:6px;}
-  .pie-leg2{display:flex; align-items:center; gap:8px; font-size:13px;}
+  .pie-title{font-weight:600; font-size:12px; margin-bottom:6px;}
+  .pie-leg2{display:flex; align-items:center; gap:5px; font-size:11px;}
   .pie-leg2 .sw{width:11px; height:11px; border-radius:3px;}
   .pie-work{margin-bottom:12px;}
   .pie-work-top{display:flex; justify-content:space-between; gap:8px; font-size:14px; margin-bottom:5px;}
