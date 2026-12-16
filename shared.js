@@ -810,7 +810,7 @@ async function readSupplyUpload(file){
   render();
 }
 /* supervisor side */
-const WORK_TYPES = [['recall', 'Recall'], ['conversion', 'Item conversion'], ['expiry', 'Expiry check'], ['supply', 'Clean supply room assignments']];
+const WORK_TYPES = [['recall', 'Recall'], ['conversion', 'Item conversion'], ['expiry', 'Expiry check']];
 function listsView(){
   if(!API) return '<div class="screen"><div class="panel"><b>Recall lists need the shared database.</b><div class="mini" style="margin-top:4px;">They are available once the app is connected to Neon.</div></div></div>';
   if(WL.listId && listById(WL.listId)) return listDetailView(listById(WL.listId));
