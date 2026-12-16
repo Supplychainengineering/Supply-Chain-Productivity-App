@@ -149,6 +149,12 @@
   input[type=password]:focus,input[type=number]:focus,input[type=datetime-local]:focus,select:focus,textarea:focus{border-color:var(--instruments);}
   textarea{min-height:80px; resize:vertical; line-height:1.45;}
   label.f{display:block; font-size:10.5px; letter-spacing:.9px; text-transform:uppercase; color:var(--text-dim); font-family:'IBM Plex Mono'; margin:13px 0 5px;}
+  .pie-leg{display:flex; align-items:center; gap:10px; padding:7px 2px; font-size:14px; cursor:pointer;}
+  .pie-leg .sw{width:12px; height:12px; border-radius:3px; flex:none;}
+  .pie-work{margin-bottom:12px;}
+  .pie-work-top{display:flex; justify-content:space-between; gap:8px; font-size:14px; margin-bottom:5px;}
+  .pbar{height:8px; background:var(--line); border-radius:6px; overflow:hidden;}
+  .pbar-fill{height:100%; border-radius:6px;}
   .panel{background:var(--surface); border:1px solid var(--line); border-radius:14px; padding:14px 16px; margin-bottom:12px;}
   .row{display:flex; align-items:center; gap:10px;}
   .grow{flex:1; min-width:0;}
