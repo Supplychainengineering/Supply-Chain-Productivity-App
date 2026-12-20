@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <title>Supply Chain Productivity App</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body>
@@ -99,10 +99,6 @@ function bottomNav(){
   const activeFor = s => ME.role === 'operator' && s === 'home' ? ['home','task','dept','recalls','room'].includes(st.screen) : st.screen === s;
   return `<div class="bottom-nav">${navItems().map(([s,ic,label]) =>
     `<div class="nav-btn ${activeFor(s) ? 'active' : ''}" data-do="nav" data-id="${s}"><span class="ic">${ic}</span>${label}</div>`).join('')}</div>`;
-}
-function recallCard(){
-  const all = API ? myRooms() : [];
-  return all.length ? `<div class="assign-card" style="--accent:var(--recalls)" data-do="openRecalls"><span class="icon">🚨</span><div class="grow"><div class="name">Room work</div><div class="mini">Tap to open</div></div><span class="chev">›</span></div>` : '';
 }
 function deptView(){
   return `<div class="screen">

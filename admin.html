@@ -5,7 +5,7 @@
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <title>Supply Chain Productivity App · Admin</title>
 <link rel="preconnect" href="https://fonts.googleapis.com">
-<link href="https://fonts.googleapis.com/css2?family=Space+Grotesk:wght@500;600;700&family=IBM+Plex+Mono:wght@400;500;600&family=Inter:wght@400;500;600&display=swap" rel="stylesheet">
+<link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
 </head>
 <body class="admin">
@@ -244,7 +244,7 @@ function previewPanel(){
         <div style="text-align:left; margin-bottom:14px;">${stepsDetail(run.vals)}</div>
         <button class="scan-btn" data-do="prevOpen">Restart preview</button></div>`
     : flowView(run);
-  return `<div class="panel" style="--accent:${a.color}; background:#0E2233;">
+  return `<div class="panel" style="--accent:${a.color}; background:var(--surface-raised);">
     <div class="row"><div class="grow"><b>Preview</b> <span class="mini">· what the worker sees. Nothing is logged.</span></div><button class="btn sm" data-do="prevClose">Close</button></div>
     <div style="margin-top:14px;">${inner}</div></div>`;
 }

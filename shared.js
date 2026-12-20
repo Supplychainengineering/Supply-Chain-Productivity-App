@@ -1034,7 +1034,7 @@ function overviewFilters(){
 }
 function pieSvg(k){
   const tot = k.open + k.done, C = 60, R = 52, col = PIE_COLORS[k.kind];
-  if(!tot) return `<svg viewBox="0 0 120 120" style="width:100%;max-width:110px;height:auto"><circle cx="${C}" cy="${C}" r="${R}" fill="#26384d"/></svg>`;
+  if(!tot) return `<svg viewBox="0 0 120 120" style="width:100%;max-width:110px;height:auto"><circle cx="${C}" cy="${C}" r="${R}" fill="#E3E9EE"/></svg>`;
   if(!k.open || !k.done) return `<svg viewBox="0 0 120 120" style="width:100%;max-width:110px;height:auto"><circle cx="${C}" cy="${C}" r="${R}" fill="${k.open ? col : '#3BB273'}"/></svg>`;
   const ang = k.open / tot * Math.PI * 2, a0 = -Math.PI / 2, a1 = a0 + ang, big = ang > Math.PI ? 1 : 0;
   const p = a => (C + R * Math.cos(a)).toFixed(2) + ' ' + (C + R * Math.sin(a)).toFixed(2);
