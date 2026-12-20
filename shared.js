@@ -1057,6 +1057,16 @@ function openWorkPie(){
 }
 function dashboardView(mine){
   if(!mine) return `<div class="screen">${openWorkPie()}</div>`;
+  const myLogs = S.logs.filter(l => l.employee === ME.name);
+  const openNow = (API ? myRooms().filter(r => r.open > 0).length : 0) + myOpenAssignments().length;
+  return `<div class="screen">
+    <div class="dash-header"><div class="section-title" style="margin:0;">My stats${roleTag(ME)}</div></div>
+    <div class="mini" style="margin:-8px 0 14px;">Today, ${new Date().toLocaleDateString([], { weekday:'long', month:'long', day:'numeric' })}</div>
+    <div class="metric-grid">
+      <div class="metric-card"><div class="num">${openNow}</div><div class="lbl">Open work</div></div>
+      <div class="metric-card"><div class="num">${todayCount(myLogs)}</div><div class="lbl">Completed today</div></div>
+    </div>
+  </div>`;
   const logs = mine ? S.logs.filter(l => l.employee === ME.name) : S.logs;
   const recent = logs.slice(0, 20);
   let byOp = '';
