@@ -1033,25 +1033,22 @@ function overviewFilters(){
   return `<div class="flt-row">${hosp}${dept}${date}</div>${FILT.busy ? '<div class="mini" style="margin-bottom:8px;">Loading…</div>' : ''}`;
 }
 function pieSvg(k){
-  const tot = k.open + k.done, C = 60, R = 52, col = PIE_COLORS[k.kind];
-  if(!tot) return `<svg viewBox="0 0 120 120" style="width:100%;max-width:110px;height:auto"><circle cx="${C}" cy="${C}" r="${R}" fill="#E3E9EE"/></svg>`;
-  if(!k.open || !k.done) return `<svg viewBox="0 0 120 120" style="width:100%;max-width:110px;height:auto"><circle cx="${C}" cy="${C}" r="${R}" fill="${k.open ? col : '#3BB273'}"/></svg>`;
-  const ang = k.open / tot * Math.PI * 2, a0 = -Math.PI / 2, a1 = a0 + ang, big = ang > Math.PI ? 1 : 0;
-  const p = a => (C + R * Math.cos(a)).toFixed(2) + ' ' + (C + R * Math.sin(a)).toFixed(2);
-  return `<svg viewBox="0 0 120 120" style="width:100%;max-width:110px;height:auto"><circle cx="${C}" cy="${C}" r="${R}" fill="#3BB273"/><path d="M ${C} ${C} L ${p(a0)} A ${R} ${R} 0 ${big} 1 ${p(a1)} Z" fill="${col}"/></svg>`;
+  const tot = k.open + k.done, col = PIE_COLORS[k.kind], r = 42, C = 2 * Math.PI * r, pct = tot ? Math.round(k.done / tot * 100) : 0;
+  const arc = tot && k.done ? `<circle cx="60" cy="60" r="${r}" fill="none" stroke="${col}" stroke-width="13" stroke-linecap="round" stroke-dasharray="${Math.max(C * k.done / tot - 1, 0.1).toFixed(1)} ${C.toFixed(1)}" transform="rotate(-90 60 60)"/>` : '';
+  return `<svg viewBox="0 0 120 120" style="width:100%;max-width:112px;height:auto" role="img" aria-label="${k.label}: ${pct}% completed"><circle cx="60" cy="60" r="${r}" fill="none" stroke="#E6ECF0" stroke-width="13"/>${arc}<text x="60" y="${tot ? 62 : 66}" text-anchor="middle" font-family="Figtree,sans-serif" font-size="${tot ? 24 : 20}" font-weight="700" fill="#0F1E29">${tot ? pct + '%' : '–'}</text>${tot ? '<text x="60" y="78" text-anchor="middle" font-family="Figtree,sans-serif" font-size="10.5" fill="#5B7080">done</text>' : ''}</svg>`;
 }
 function openWorkPie(){
   const st = openWorkStats(), kinds = Object.values(st);
   const cards = kinds.map(k => {
     const sel = PIE.sel === k.kind;
     return `<div class="pie-card${sel ? ' sel' : ''}" data-do="pieSel" data-id="${k.kind}"><div class="pie-title">${k.label}</div>${pieSvg(k)}
-      <div class="pie-leg2"><span class="sw" style="background:${PIE_COLORS[k.kind]}"></span>Open <b>${k.open}</b></div>
-      <div class="pie-leg2"><span class="sw" style="background:#3BB273"></span>Completed <b>${k.done}</b></div></div>`;
+      <div class="pie-leg2"><span class="sw" style="background:#CBD6DD"></span>Open <b>${k.open}</b></div>
+      <div class="pie-leg2"><span class="sw" style="background:${PIE_COLORS[k.kind]}"></span>Completed <b>${k.done}</b></div></div>`;
   }).join('');
   const picked = PIE.sel && st[PIE.sel];
   const detail = picked ? `<div class="pie-detail"><div class="sec-title" style="margin:12px 0 8px;">${esc(picked.label)}</div>${picked.lists.length ? picked.lists.map(l => {
     const pct = l.total ? Math.round(l.done / l.total * 100) : 0;
-    return `<div class="pie-work"><div class="pie-work-top"><span>${esc(l.title)}</span><span class="mini">${l.done} of ${l.total} rooms · ${pct}%</span></div><div class="pbar"><div class="pbar-fill" style="width:${pct}%;background:#3BB273"></div></div></div>`;
+    return `<div class="pie-work"><div class="pie-work-top"><span>${esc(l.title)}</span><span class="mini">${l.done} of ${l.total} rooms · ${pct}%</span></div><div class="pbar"><div class="pbar-fill" style="width:${pct}%;background:${PIE_COLORS[picked.kind]}"></div></div></div>`;
   }).join('') : '<div class="mini">No work uploaded yet.</div>'}</div>` : '<div class="mini" style="text-align:center; margin-top:4px;">Tap a chart to see the work and its progress.</div>';
   return `${overviewFilters()}<div class="sec-title">Work by activity (rooms)</div><div class="panel"><div class="pie-grid">${cards}</div>${detail}</div>`;
 }
