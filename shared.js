@@ -68,7 +68,7 @@ const DEPARTMENTS_BASE = [
 ];
 const COLORS = { Amber:'var(--casecart)', Blue:'var(--instruments)', Green:'var(--calldown)', Orange:'var(--expiry)', Purple:'var(--replenish)', Teal:'var(--putaway)', Red:'var(--recalls)', Rose:'var(--returns)' };
 const ROLE_LABEL = { operator:'Operator', supervisor:'Supervisor', admin:'Administrator' };
-const DEFAULT_SETTINGS = { appName:'Supply Chain Productivity App', allowSelfStart:true, minPin:4 };
+const DEFAULT_SETTINGS = { appName:'DomeView', allowSelfStart:true, minPin:4 };
 const DEMO_ACCOUNTS = [
   { id:'u1', name:'J. Alvarez', role:'operator',   pin:'1111' },
   { id:'u2', name:'M. Chen',    role:'operator',   pin:'2222' },
