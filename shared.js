@@ -982,7 +982,7 @@ function deptOptions(sel){ return getDepartments().map(d => `<option value="${d.
 
 
 const PIE = { sel:null };
-const PIE_COLORS = { recall:'#E5484D', conversion:'#3E9BFF', expiry:'#F5A524' };
+const PIE_COLORS = { recall:'#002D72', conversion:'#002D72', expiry:'#002D72' };
 const FILT = { hosp:'', dept:'', range:'all', alt:null, busy:false };
 async function setOverviewHospital(code){
   FILT.hosp = code === HOSP ? '' : code; FILT.alt = null; FILT.dept = '';
