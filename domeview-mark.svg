@@ -1,0 +1,12 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 200 200" width="200" height="200"><polygon points="188.69,136.74 136.74,188.69 63.26,188.69 11.31,136.74 11.31,63.26 63.26,11.31 136.74,11.31 188.69,63.26" fill="#002D72"/>
+<polygon points="170.95,129.39 129.39,170.95 70.61,170.95 29.05,129.39 29.05,70.61 70.61,29.05 129.39,29.05 170.95,70.61" fill="none" stroke="#FFFFFF" stroke-width="4.32" stroke-linejoin="round"/>
+<polygon points="147.89,119.84 119.84,147.89 80.16,147.89 52.11,119.84 52.11,80.16 80.16,52.11 119.84,52.11 147.89,80.16" fill="none" stroke="#FFFFFF" stroke-width="2.88" stroke-linejoin="round" opacity=".7"/>
+<line x1="122.17" y1="109.18" x2="170.95" y2="129.39" stroke="#FFFFFF" stroke-width="2.88" opacity=".85"/>
+<line x1="109.18" y1="122.17" x2="129.39" y2="170.95" stroke="#FFFFFF" stroke-width="2.88" opacity=".85"/>
+<line x1="90.82" y1="122.17" x2="70.61" y2="170.95" stroke="#FFFFFF" stroke-width="2.88" opacity=".85"/>
+<line x1="77.83" y1="109.18" x2="29.05" y2="129.39" stroke="#FFFFFF" stroke-width="2.88" opacity=".85"/>
+<line x1="77.83" y1="90.82" x2="29.05" y2="70.61" stroke="#FFFFFF" stroke-width="2.88" opacity=".85"/>
+<line x1="90.82" y1="77.83" x2="70.61" y2="29.05" stroke="#FFFFFF" stroke-width="2.88" opacity=".85"/>
+<line x1="109.18" y1="77.83" x2="129.39" y2="29.05" stroke="#FFFFFF" stroke-width="2.88" opacity=".85"/>
+<line x1="122.17" y1="90.82" x2="170.95" y2="70.61" stroke="#FFFFFF" stroke-width="2.88" opacity=".85"/>
+<polygon points="122.17,109.18 109.18,122.17 90.82,122.17 77.83,109.18 77.83,90.82 90.82,77.83 109.18,77.83 122.17,90.82" fill="#FFFFFF" stroke="#FFFFFF" stroke-width="1.92" stroke-linejoin="round"/></svg>

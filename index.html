@@ -4,6 +4,10 @@
 <meta charset="UTF-8">
 <meta name="viewport" content="width=device-width, initial-scale=1.0, maximum-scale=1.0">
 <title>DomeView</title>
+<link rel="icon" type="image/svg+xml" href="favicon.svg">
+<link rel="apple-touch-icon" href="apple-touch-icon.png">
+<link rel="manifest" href="manifest.webmanifest">
+<meta name="theme-color" content="#002D72">
 <link rel="preconnect" href="https://fonts.googleapis.com">
 <link href="https://fonts.googleapis.com/css2?family=Figtree:wght@400;500;600;700&display=swap" rel="stylesheet">
 <link rel="stylesheet" href="styles.css">
@@ -77,7 +81,7 @@ function loginView(){
     <div style="margin-top:8px;">${API ? 'Demo accounts for the MVP demo.' : 'Demo only: data stays on this device.'} Administrators sign in on the admin site.</div>` : '';
   return `
     <div class="id-wrap">
-      <div class="brand" style="margin-bottom:28px;"><span class="brand-mark"></span>${esc(appName())}</div>
+      <div class="brand" style="margin-bottom:28px;"><img class="brand-logo" src="domeview-mark.svg" alt="">${esc(appName())}</div>
       <h1>Sign in</h1>
       <p>Enter your name and PIN to start your shift.</p>
       ${hospitalPick()}
@@ -91,7 +95,7 @@ function loginView(){
 }
 function topbar(){
   return `<div class="topbar">
-    <div class="brand"><span class="brand-mark"></span>${esc(appName().replace(/ App$/, ''))}</div>
+    <div class="brand"><img class="brand-logo" src="domeview-mark.svg" alt="">${esc(appName().replace(/ App$/, ''))}</div>
     <div class="badge-pill" data-do="logout" title="Sign out">👤 ${esc(ME.name)} ⏻</div>
   </div>`;
 }
