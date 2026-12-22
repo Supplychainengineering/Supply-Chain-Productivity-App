@@ -233,7 +233,7 @@ const KIND_ACT = { recall:'recalls', conversion:'conversion', expiry:'expiry' };
 function recallsView(){
   const kf = st.kindFilter, KL = { recall:'Recalls', conversion:'Item conversion', expiry:'Expiry check' };
   const rooms = myRooms().filter(r => !kf || r.kind === kf), todo = rooms.filter(r => r.open > 0), done = rooms.filter(r => r.open === 0);
-  const title = kf === 'expiry' ? '⏳ Expiry check' : kf === 'conversion' ? '🔄 Item conversion' : kf === 'recall' ? '🚨 Recalls' : '🚪 Recalls, conversions and expiry checks';
+  const title = kf === 'expiry' ? '⏳ Expiry check' : kf === 'conversion' ? '🔄 Item conversion' : kf === 'recall' ? '🚨 Recalls' : (st.fromStats ? '📋 My open work' : '🚪 Recalls, conversions and expiry checks');
   const card = r => `<div class="assign-card" style="--accent:var(--recalls)" data-do="openRoom" data-list="${r.listId}" data-room="${esc(r.room)}">
       <span class="icon">${r.kind === 'expiry' ? '⏳' : r.kind === 'conversion' ? '🔄' : '🚪'}</span><div class="grow"><div class="name">${esc(r.room)}</div>
       <div class="mini">${kf ? '' : (KL[r.kind] || '') + ' · '}${esc(r.title)}${r.reference ? ' · ' + esc(r.reference) : ''}${r.kind === 'expiry' ? '' : ' · ' + r.total + ' item' + (r.total === 1 ? '' : 's')}</div></div><span class="chev">›</span></div>`;
@@ -248,8 +248,13 @@ function recallsView(){
           : '<div style="font-weight:600;">No open work</div><div class="mini" style="margin-top:4px;">Your supervisor will assign more after the next upload.</div>'}
       </div>`;
   } else {
-    body = todo.length ? `<div class="sec-title" style="margin-top:6px;">Open work <span class="chip prog">${todo.length}</span></div>${todo.map(card).join('')}`
-      : '<div class="empty-dept"><span class="icon">✅</span><b>No open work</b><br>All your rooms are done.</div>';
+    const asg = kf ? [] : myOpenAssignments().map(as => { const a = actById(as.activityId); return !a ? '' : `<div class="assign-card" style="--accent:${a.color}" data-do="startAssigned" data-id="${as.id}">
+      <span class="icon">${a.icon}</span><div class="grow"><div class="name">${esc(a.name)}</div>
+      <div class="mini">${as.note ? esc(as.note) + ' · ' : ''}from ${esc(as.assignedBy)}${as.status === 'in_progress' ? ' · in progress' : ''}</div></div>
+      ${as.priority === 'urgent' ? '<span class="chip urgent">Urgent</span>' : ''}<span class="chev">›</span></div>`; }).join('');
+    const n = todo.length + (kf ? 0 : myOpenAssignments().length);
+    body = n ? `<div class="sec-title" style="margin-top:6px;">Open work <span class="chip prog">${n}</span></div>${asg}${todo.map(card).join('')}`
+      : '<div class="empty-dept"><span class="icon">✅</span><b>No open work</b><br>All your work is done.</div>';
   }
   return `<div class="screen">
     <div class="task-header"><button class="back-btn" data-do="back">←</button><div><div class="task-title">${title}</div><div class="task-sub">${esc(ME.name)}</div></div></div>
@@ -406,7 +411,7 @@ const A = Object.assign({},  WLA, {
   changeDept(){ st.department = null; st.screen = 'dept'; render(); },
   startAct(d){ const a = actById(d.id); if(!a) return; if((a.id === 'recalls' || a.id === 'conversion' || a.id === 'expiry') && API){ st.roomList = false; st.kindFilter = a.id === 'recalls' ? 'recall' : a.id; st.screen = 'recalls'; render(); return; } startActivity(a, null); },
   oneOffRecall(){ const a = actById(KIND_ACT[st.kindFilter] || 'recalls'); if(a) startActivity(a, null); },
-  openRecalls(){ st.roomList = false; st.kindFilter = null; st.screen = 'recalls'; render(); },
+  openRecalls(){ st.fromStats = false; st.roomList = false; st.kindFilter = null; st.screen = 'recalls'; render(); },
   openRoom(d){ st.rm = { listId:d.list, room:d.room, scanned:false, cur:null, exp:[], eItem:'', eQty:'', eDate:'', draft:{}, bins:[], bin:'', qty:'', err:'', steps:[], startedAt:Date.now() }; st.screen = 'room'; render(); },
   rmBack(){ if(st.rm && st.rm.cur){ st.rm.cur = null; st.rm.bins = []; render(); return; } st.rm = null; st.screen = 'recalls'; render(); },
   rmScanRoom(){
@@ -437,7 +442,7 @@ const A = Object.assign({},  WLA, {
     await rmFinishExpiry({ status:'found', expired:rm.exp.map(e => ({ item:e.item, qty:e.qty, expiry:e.expiry })) });
   },
   async rmNoExpiry(){ if(!st.busy) await rmFinishExpiry({ status:'not_found' }); },
-  showRooms(){ st.roomList = true; render(); },
+  showRooms(){ st.roomList = true; st.fromStats = false; render(); },
   rmCancelItem(){ st.rm.cur = null; st.rm.bins = []; render(); },
   rmScanBin(){
     const rm = st.rm;
@@ -457,7 +462,8 @@ const A = Object.assign({},  WLA, {
     const it = roomItems().find(i => i.id === rm.cur); if(it) rmDraftItem(it, { status:'not_found' });
   },
   startAssigned(d){ const as = S.assignments.find(x => x.id === d.id); const a = as && actById(as.activityId); if(a) startActivity(a, as.id); },
-  back(){ if(st.screen === 'recalls' && st.roomList){ st.roomList = false; render(); return; } goHome(); }, done(){ goHome(); },
+  openMyWork(){ st.kindFilter = null; st.roomList = true; st.fromStats = true; st.screen = 'recalls'; render(); },
+  back(){ if(st.screen === 'recalls' && st.roomList){ st.roomList = false; if(st.fromStats){ st.fromStats = false; st.screen = 'stats'; } render(); return; } goHome(); }, done(){ goHome(); },
   assign(){
     const op = userById(el('as_op').value), a = actById(el('as_act').value);
     if(!op || !a){ flash('Pick an operator and an activity.', true); render(); return; }

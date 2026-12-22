@@ -1060,7 +1060,7 @@ function dashboardView(mine){
     <div class="dash-header"><div class="section-title" style="margin:0;">My stats${roleTag(ME)}</div></div>
     <div class="mini" style="margin:-8px 0 14px;">Today, ${new Date().toLocaleDateString([], { weekday:'long', month:'long', day:'numeric' })}</div>
     <div class="metric-grid">
-      <div class="metric-card"><div class="num">${openNow}</div><div class="lbl">Open work</div></div>
+      <div class="metric-card" style="cursor:pointer;" data-do="openMyWork" role="button"><div class="num">${openNow}</div><div class="lbl">Open work ›</div></div>
       <div class="metric-card"><div class="num">${todayCount(myLogs)}</div><div class="lbl">Completed today</div></div>
     </div>
   </div>`;
